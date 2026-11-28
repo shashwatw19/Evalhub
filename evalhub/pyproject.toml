@@ -13,6 +13,7 @@ authors = [
 ]
 dependencies = [
     "pydantic>=2.0.0",
+    "pyyaml>=6.0.0",
     "pytest>=7.0.0",
     "streamlit>=1.30.0",
     "deepeval>=4.3.4"

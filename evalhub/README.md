@@ -1,4 +1,31 @@
-# EvalHub
+# EvalHub — Agent Evaluation Platform V1
+
+EvalHub now includes the **Agent Evaluation Platform V1** (`app/`, `data/`, `results/`, `main.py`) alongside the existing EvalHub CLI (`evalhub`) and Streamlit dashboard. See [configuration.md](configuration.md) for setup and configuration formats, and [ARCHITECTURE_GAP_ANALYSIS.md](ARCHITECTURE_GAP_ANALYSIS.md) and [docs/V1_ARCHITECTURE.md](docs/V1_ARCHITECTURE.md) for the architectural analysis, migration plan, and V1 design.
+
+## Agent Evaluation Platform V1 Quickstart
+
+1. Start your black-box HTTP Agent endpoint (e.g. `POST http://localhost:8000/investigate` accepting `{"alert_id": "ALT-123"}`).
+2. Review `data/golden_dataset.json` (keyed by `scenario_id`) and `app/config/settings.yaml`.
+3. Run the evaluation pipeline:
+
+```powershell
+.\.venv\Scripts\python.exe main.py --dataset data/golden_dataset.json --config app/config/settings.yaml
+```
+
+Outputs are written to:
+
+- `results/runs/run_001.json` — structured JSON evaluation run and metric breakdown
+- `results/reports/run_001.html` — self-contained HTML report
+- `results/reports/run_001.pdf` — PDF report
+
+Supported V1 metrics:
+
+- **Custom**: `root_cause_accuracy`, `recommendation_quality`, `findings_accuracy`, `tool_accuracy`
+- **DeepEval**: `hallucination`, `geval`, `geval_root_cause`, `geval_findings`, `geval_recommendations`
+
+---
+
+## Original EvalHub Capabilities
 
 EvalHub is a local evaluation platform for testing AI agents. It supports:
 

@@ -1,6 +1,7 @@
-# EvalHub - Core Dependencies
+# EvalHub & Agent Evaluation Platform V1 - Core Dependencies
 deepeval>=4.3.4
 pydantic>=2.10.0
+pyyaml>=6.0.0
 streamlit>=1.30.0
 pytest>=7.4.0
 
