@@ -42,6 +42,13 @@ def build_parser() -> argparse.ArgumentParser:
         default="results/reports",
         help="Directory for generated HTML and PDF reports (default: results/reports)",
     )
+    parser.add_argument(
+        "--scenario-id",
+        action="append",
+        dest="scenario_ids",
+        default=None,
+        help="Run only the specified scenario_id (can be passed multiple times)",
+    )
     return parser
 
 
@@ -55,7 +62,12 @@ def main(argv: Optional[List[str]] = None) -> int:
         config_path=args.config,
         runs_dir=args.runs_dir,
     )
-    result = runner.run(dataset_path=args.dataset, run_id=args.run_id, save=True)
+    result = runner.run(
+        dataset_path=args.dataset,
+        run_id=args.run_id,
+        save=True,
+        scenario_ids=args.scenario_ids,
+    )
     run_json_path = Path(args.runs_dir) / f"{result.run_id}.json"
 
     report_gen = ReportGenerator(reports_dir=args.reports_dir)

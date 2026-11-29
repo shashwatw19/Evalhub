@@ -119,11 +119,22 @@ class EvaluationRunner:
         dataset_path: Union[str, Path],
         run_id: Optional[str] = None,
         save: bool = True,
+        scenario_ids: Optional[List[str]] = None,
     ) -> EvaluationRunResult:
-        """Execute end-to-end V1 evaluation for all scenarios in the Golden Dataset."""
+        """Execute end-to-end V1 evaluation for all or selected scenarios in the Golden Dataset."""
         scenarios = load_golden_dataset(dataset_path)
         # Critical rule: index and lookup strictly by scenario_id, never alert_id.
         scenario_index = index_by_scenario_id(scenarios)
+
+        if scenario_ids:
+            requested = list(dict.fromkeys(s.strip() for s in scenario_ids if s.strip()))
+            missing = [sid for sid in requested if sid not in scenario_index]
+            if missing:
+                raise ValueError(
+                    f"Unknown scenario_id(s): {missing}. "
+                    f"Available: {list(scenario_index.keys())}"
+                )
+            scenarios = [scenario_index[sid] for sid in requested]
 
         scenario_results: List[ScenarioEvaluationResult] = []
         for scenario in scenarios:

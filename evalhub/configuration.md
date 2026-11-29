@@ -274,6 +274,13 @@ CLI options for `main.py`:
 | `--run-id` | Auto (`run_001`, `run_002`, ...) | Explicit run identifier |
 | `--runs-dir` | `results/runs` | Output directory for `<run_id>.json` |
 | `--reports-dir` | `results/reports` | Output directory for `<run_id>.html` and `<run_id>.pdf` |
+| `--scenario-id` | All scenarios | Run only the specified `scenario_id` (repeatable) |
+
+Example for a single scenario:
+
+```powershell
+.\.venv\Scripts\python.exe main.py --dataset data\golden_dataset.json --config app\config\settings.yaml --scenario-id SCEN_01_SPEND_BARRIER
+```
 
 Exit codes: `0` when all scenarios pass (`overall_score >= pass_threshold` and no errors); `1` if one or more scenarios fail.
 

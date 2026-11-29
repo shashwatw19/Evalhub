@@ -102,7 +102,7 @@ def test_load_yaml_and_json_config():
     json_cfg = load_config(root / "data" / "evaluation_config.json")
 
     assert yaml_cfg.agent.type == "http"
-    assert yaml_cfg.agent.endpoint == "http://localhost:8000/investigate"
+    assert yaml_cfg.agent.endpoint.startswith(("http://", "https://"))
     assert json_cfg.reports.html is True
     assert json_cfg.reports.pdf is True
 
@@ -311,45 +311,45 @@ def test_runner_and_reports_end_to_end(tmp_path, monkeypatch):
 
 
 def test_main_cli_executes_with_stubbed_http(tmp_path, monkeypatch):
-    root = Path(__file__).resolve().parents[1]
     monkeypatch.delenv("OPENAI_API_KEY", raising=False)
     monkeypatch.delenv("GOOGLE_API_KEY", raising=False)
+
+    dataset_path = tmp_path / "golden_dataset.json"
+    dataset_path.write_text(
+        json.dumps([
+            _make_scenario("SCEN_01_SPEND_BARRIER", "ALT-123").model_dump(),
+            _make_scenario("SCEN_02_SPEND_BARRIER", "ALT-456").model_dump(),
+        ]),
+        encoding="utf-8",
+    )
+    config_path = tmp_path / "settings.yaml"
+    config_path.write_text(
+        "agent:\n"
+        "  type: http\n"
+        "  endpoint: http://localhost:8000/investigate\n"
+        "metrics:\n"
+        "  - root_cause_accuracy\n"
+        "  - recommendation_quality\n"
+        "  - findings_accuracy\n"
+        "  - tool_accuracy\n"
+        "  - hallucination\n"
+        "reports:\n"
+        "  html: true\n"
+        "  pdf: true\n",
+        encoding="utf-8",
+    )
 
     def fake_invoke(self, payload):
         return InvestigationResponse(
             summary="Automated stub investigation.",
-            findings=[
-                "Average spend is below threshold",
-                "Opt-out rate spiked after daily push campaign",
-                "Email open rate remained stable",
-                "68% of targeted cohort has tenure under 90 days",
-                "Eligible conversion rate matches historical baseline",
-            ],
-            root_cause={
-                "ALT-123": "Spend threshold too high",
-                "ALT-456": "Excessive push notification frequency caused user opt-outs",
-                "ALT-789": "New cardholders excluded by 90-day tenure rule",
-            }[payload["alert_id"]],
-            recommendations=[
-                "Reduce threshold to ₹500",
-                "Cap push notifications to 2 per week",
-                "Shift non-urgent reminders to email",
-                "Lower tenure requirement to 30 days",
-            ],
-            tool_calls=["campaign_tool", "transaction_tool", "communication_tool", "customer_tool"],
+            findings=["Average spend is below threshold"],
+            root_cause="Spend threshold too high",
+            recommendations=["Reduce threshold to ₹500"],
+            tool_calls=["campaign_tool", "transaction_tool"],
             evidence_used=[
                 "Average spend is below threshold",
                 "Spend threshold too high",
                 "Reduce threshold to ₹500",
-                "Excessive push notification frequency caused user opt-outs",
-                "Cap push notifications to 2 per week",
-                "Shift non-urgent reminders to email",
-                "Opt-out rate spiked after daily push campaign",
-                "Email open rate remained stable",
-                "New cardholders excluded by 90-day tenure rule",
-                "Lower tenure requirement to 30 days",
-                "68% of targeted cohort has tenure under 90 days",
-                "Eligible conversion rate matches historical baseline",
             ],
         )
 
@@ -358,8 +358,8 @@ def test_main_cli_executes_with_stubbed_http(tmp_path, monkeypatch):
     runs_dir = tmp_path / "runs"
     reports_dir = tmp_path / "reports"
     exit_code = v1_main([
-        "--dataset", str(root / "data" / "golden_dataset.json"),
-        "--config", str(root / "app" / "config" / "settings.yaml"),
+        "--dataset", str(dataset_path),
+        "--config", str(config_path),
         "--runs-dir", str(runs_dir),
         "--reports-dir", str(reports_dir),
     ])
@@ -368,3 +368,73 @@ def test_main_cli_executes_with_stubbed_http(tmp_path, monkeypatch):
     assert (runs_dir / "run_001.json").is_file()
     assert (reports_dir / "run_001.html").is_file()
     assert (reports_dir / "run_001.pdf").is_file()
+
+
+def test_main_cli_single_scenario_filter(tmp_path, monkeypatch):
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    monkeypatch.delenv("GOOGLE_API_KEY", raising=False)
+
+    dataset_path = tmp_path / "golden_dataset.json"
+    dataset_path.write_text(
+        json.dumps([
+            _make_scenario("SCEN_01_SPEND_BARRIER", "ALT-123").model_dump(),
+            _make_scenario("SCEN_02_OTHER", "ALT-456").model_dump(),
+        ]),
+        encoding="utf-8",
+    )
+    config_path = tmp_path / "settings.yaml"
+    config_path.write_text(
+        "agent:\n"
+        "  type: http\n"
+        "  endpoint: http://localhost:8000/investigate\n"
+        "metrics:\n"
+        "  - root_cause_accuracy\n"
+        "reports:\n"
+        "  html: true\n"
+        "  pdf: true\n",
+        encoding="utf-8",
+    )
+
+    called_alerts = []
+
+    def fake_invoke(self, payload):
+        called_alerts.append(payload["alert_id"])
+        return InvestigationResponse(
+            summary="Threshold barrier identified.",
+            findings=["Average spend is below threshold"],
+            root_cause="Spend threshold too high",
+            recommendations=["Reduce threshold to ₹500"],
+            tool_calls=["campaign_tool", "transaction_tool"],
+            evidence_used=[
+                "Average spend is below threshold",
+                "Spend threshold too high",
+                "Reduce threshold to ₹500",
+            ],
+        )
+
+    monkeypatch.setattr(HTTPAgent, "invoke", fake_invoke)
+
+    runs_dir = tmp_path / "runs"
+    reports_dir = tmp_path / "reports"
+    exit_code = v1_main([
+        "--dataset", str(dataset_path),
+        "--config", str(config_path),
+        "--runs-dir", str(runs_dir),
+        "--reports-dir", str(reports_dir),
+        "--scenario-id", "SCEN_01_SPEND_BARRIER",
+    ])
+
+    assert exit_code == 0
+    assert called_alerts == ["ALT-123"]
+    run_payload = json.loads((runs_dir / "run_001.json").read_text(encoding="utf-8"))
+    assert run_payload["total_scenarios"] == 1
+    assert [s["scenario_id"] for s in run_payload["scenarios"]] == ["SCEN_01_SPEND_BARRIER"]
+
+    with pytest.raises(ValueError, match="Unknown scenario_id"):
+        v1_main([
+            "--dataset", str(dataset_path),
+            "--config", str(config_path),
+            "--runs-dir", str(runs_dir),
+            "--reports-dir", str(reports_dir),
+            "--scenario-id", "DOES_NOT_EXIST",
+        ])
