@@ -391,15 +391,16 @@ class HallucinationEvaluationMetric(BaseEvaluationMetric):
             actual_output=actual_text,
             context=context,
         )
-        # HallucinationMetric returns 0.0 when completely factual and 1.0 when hallucinated.
-        max_hallucination_rate = max(0.0, min(1.0, 1.0 - (threshold / 100.0)))
+        # In DeepEval >= 4.x, HallucinationMetric scores 1.0 when completely factual/grounded
+        # and 0.0 when contradicted, with `threshold` as the minimum passing score.
+        min_groundedness = max(0.0, min(1.0, threshold / 100.0))
         metric = HallucinationMetric(
-            threshold=max_hallucination_rate,
+            threshold=min_groundedness,
             model=model,
             async_mode=False,
         )
         try:
-            hallucination_rate = float(metric.measure(test_case))
+            raw_score = float(metric.measure(test_case))
         except Exception as exc:
             return MetricScore(
                 name=self.name,
@@ -411,7 +412,8 @@ class HallucinationEvaluationMetric(BaseEvaluationMetric):
                 mode="deepeval_llm",
             )
 
-        non_hallucination_score = round(max(0.0, min(100.0, (1.0 - hallucination_rate) * 100.0)), 2)
+        non_hallucination_score = round(max(0.0, min(100.0, raw_score * 100.0)), 2)
+        hallucination_rate = round(max(0.0, min(1.0, 1.0 - raw_score)), 4)
         passed = non_hallucination_score >= threshold
         return MetricScore(
             name=self.name,
@@ -423,6 +425,7 @@ class HallucinationEvaluationMetric(BaseEvaluationMetric):
             or f"DeepEval non-hallucination score {non_hallucination_score:.1f}/100.",
             mode="deepeval_llm",
             details={
+                "raw_deepeval_score": raw_score,
                 "hallucination_rate": hallucination_rate,
                 "context_count": len(context),
             },

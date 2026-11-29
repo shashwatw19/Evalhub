@@ -220,7 +220,7 @@ def test_deepeval_metrics_offline_and_llm_mocked(monkeypatch):
 
         def measure(self, test_case):
             assert len(test_case.context) == 3
-            return 0.1  # 10% hallucination -> 90% groundedness score
+            return 0.9  # DeepEval >= 4.x: 0.9 = 90% groundedness / 10% hallucination
 
     monkeypatch.setattr("app.metrics.deepeval_metrics.GEval", FakeGEval)
     monkeypatch.setattr("app.metrics.deepeval_metrics.HallucinationMetric", FakeHallucination)
@@ -488,12 +488,13 @@ def test_hallucination_build_context_extracts_tool_results_and_skips_id_only_evi
     assert not any("should be ignored" in item for item in context)
 
     class FakeHallucination:
-        def __init__(self, **_kwargs):
+        def __init__(self, **kwargs):
+            assert kwargs["threshold"] == 0.7
             self.reason = "Grounded in tool call outputs."
 
         def measure(self, test_case):
             assert len(test_case.context) == 4
-            return 0.0
+            return 1.0  # DeepEval >= 4.x: 1.0 = 100% groundedness
 
     monkeypatch.setattr("app.metrics.deepeval_metrics.HallucinationMetric", FakeHallucination)
     score = HallucinationEvaluationMetric(model="mock-model").evaluate(scenario, response)
