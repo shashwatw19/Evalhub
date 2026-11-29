@@ -198,6 +198,7 @@ def test_deepeval_metrics_offline_and_llm_mocked(monkeypatch):
     monkeypatch.delenv("GOOGLE_GENAI_USE_VERTEXAI", raising=False)
     monkeypatch.delenv("GROK_API_KEY", raising=False)
     monkeypatch.delenv("XAI_API_KEY", raising=False)
+    monkeypatch.delenv("GROQ_API_KEY", raising=False)
 
     hall_offline = HallucinationEvaluationMetric().evaluate(scenario, response)
     assert hall_offline.mode == "offline_heuristic"
@@ -243,6 +244,7 @@ def test_runner_and_reports_end_to_end(tmp_path, monkeypatch):
     monkeypatch.delenv("GOOGLE_API_KEY", raising=False)
     monkeypatch.delenv("GROK_API_KEY", raising=False)
     monkeypatch.delenv("XAI_API_KEY", raising=False)
+    monkeypatch.delenv("GROQ_API_KEY", raising=False)
 
     class StubAgent(BaseAgent):
         def invoke(self, payload):
@@ -319,6 +321,7 @@ def test_main_cli_executes_with_stubbed_http(tmp_path, monkeypatch):
     monkeypatch.delenv("GOOGLE_API_KEY", raising=False)
     monkeypatch.delenv("GROK_API_KEY", raising=False)
     monkeypatch.delenv("XAI_API_KEY", raising=False)
+    monkeypatch.delenv("GROQ_API_KEY", raising=False)
 
     dataset_path = tmp_path / "golden_dataset.json"
     dataset_path.write_text(
@@ -381,6 +384,7 @@ def test_main_cli_single_scenario_filter(tmp_path, monkeypatch):
     monkeypatch.delenv("GOOGLE_API_KEY", raising=False)
     monkeypatch.delenv("GROK_API_KEY", raising=False)
     monkeypatch.delenv("XAI_API_KEY", raising=False)
+    monkeypatch.delenv("GROQ_API_KEY", raising=False)
 
     dataset_path = tmp_path / "golden_dataset.json"
     dataset_path.write_text(
@@ -510,7 +514,7 @@ def test_hallucination_build_context_extracts_tool_results_and_skips_id_only_evi
     assert score.score == 100.0
 
 
-def test_config_uses_geval_and_configured_grok_judge():
+def test_config_uses_geval_and_configured_groq_judge():
     root = Path(__file__).resolve().parents[1]
     yaml_cfg = load_config(root / "app" / "config" / "settings.yaml")
     json_cfg = load_config(root / "data" / "evaluation_config.json")
@@ -525,11 +529,11 @@ def test_config_uses_geval_and_configured_grok_judge():
     for cfg in (yaml_cfg, json_cfg):
         assert cfg.metrics == expected_metrics
         assert cfg.judge.enabled is True
-        assert cfg.judge.provider == "grok"
-        assert cfg.judge.model == "grok-3"
+        assert cfg.judge.provider == "groq"
+        assert cfg.judge.model == "llama-3.3-70b-versatile"
 
 
-def test_resolve_deepeval_model_supports_grok_api_key(monkeypatch):
+def test_resolve_deepeval_model_supports_grok_and_groq_api_keys(monkeypatch):
     from app.config.loader import JudgeSettings
     from app.metrics.deepeval_metrics import resolve_deepeval_model
 
@@ -537,11 +541,27 @@ def test_resolve_deepeval_model_supports_grok_api_key(monkeypatch):
     monkeypatch.delenv("GOOGLE_API_KEY", raising=False)
     monkeypatch.delenv("GOOGLE_GENAI_USE_VERTEXAI", raising=False)
     monkeypatch.delenv("GROK_API_KEY", raising=False)
+    monkeypatch.delenv("GROQ_API_KEY", raising=False)
     monkeypatch.setenv("XAI_API_KEY", "xai-test-key")
     monkeypatch.setattr("app.metrics.deepeval_metrics.importlib.util.find_spec", lambda _name: None)
 
-    judge = JudgeSettings(enabled=True, provider="grok", model="grok-3")
-    resolved = resolve_deepeval_model(judge)
-    assert resolved is not None
-    assert resolved.get_model_name() == "grok-3"
-    assert getattr(resolved, "base_url", None) == "https://api.x.ai/v1"
+    grok_judge = JudgeSettings(enabled=True, provider="grok", model="grok-3")
+    resolved_grok = resolve_deepeval_model(grok_judge)
+    assert resolved_grok is not None
+    assert resolved_grok.get_model_name() == "grok-3"
+    assert getattr(resolved_grok, "base_url", None) == "https://api.x.ai/v1"
+
+    monkeypatch.delenv("XAI_API_KEY", raising=False)
+    monkeypatch.setenv("GROQ_API_KEY", "gsk_test_key")
+    groq_judge = JudgeSettings(enabled=True, provider="groq", model="llama-3.3-70b-versatile")
+    resolved_groq = resolve_deepeval_model(groq_judge)
+    assert resolved_groq is not None
+    assert resolved_groq.get_model_name() == "llama-3.3-70b-versatile"
+    assert getattr(resolved_groq, "base_url", None) == "https://api.groq.com/openai/v1"
+
+    # Also routes gsk_ key stored in GROK_API_KEY cleanly to Groq
+    monkeypatch.delenv("GROQ_API_KEY", raising=False)
+    monkeypatch.setenv("GROK_API_KEY", "gsk_legacy_key")
+    resolved_groq_fallback = resolve_deepeval_model(groq_judge)
+    assert resolved_groq_fallback is not None
+    assert getattr(resolved_groq_fallback, "base_url", None) == "https://api.groq.com/openai/v1"

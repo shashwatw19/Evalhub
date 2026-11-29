@@ -56,7 +56,13 @@ def resolve_deepeval_model(judge: Optional[JudgeSettings] = None) -> Optional[An
 
     use_vertex = os.environ.get("GOOGLE_GENAI_USE_VERTEXAI", "false").strip().lower() == "true"
     google_key = os.environ.get("GOOGLE_API_KEY")
-    grok_key = os.environ.get("GROK_API_KEY") or os.environ.get("XAI_API_KEY")
+    raw_grok_key = os.environ.get("GROK_API_KEY")
+    groq_key = os.environ.get("GROQ_API_KEY") or (
+        raw_grok_key if raw_grok_key and raw_grok_key.startswith("gsk_") else None
+    )
+    grok_key = os.environ.get("XAI_API_KEY") or (
+        raw_grok_key if raw_grok_key and not raw_grok_key.startswith("gsk_") else None
+    )
     openai_key = os.environ.get("OPENAI_API_KEY")
 
     if provider in ("auto", "gemini") and (use_vertex or google_key):
@@ -72,6 +78,16 @@ def resolve_deepeval_model(judge: Optional[JudgeSettings] = None) -> Optional[An
                 )
         if google_key:
             return GeminiModel(model=chosen, api_key=google_key, use_vertexai=False)
+
+    if provider in ("auto", "groq") and groq_key:
+        from deepeval.models import OpenAIModel
+
+        chosen = model_name or os.environ.get("GROQ_MODEL_NAME") or "llama-3.3-70b-versatile"
+        return OpenAIModel(
+            model=chosen,
+            api_key=groq_key,
+            base_url="https://api.groq.com/openai/v1",
+        )
 
     if provider in ("auto", "grok") and grok_key:
         chosen = model_name or os.environ.get("GROK_MODEL_NAME") or "grok-3"

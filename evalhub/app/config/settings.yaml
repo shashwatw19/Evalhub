@@ -30,5 +30,5 @@ metric_thresholds:
 
 judge:
   enabled: true        # null = auto-detect API keys; false = force offline heuristics
-  provider: "grok"     # "auto" | "openai" | "gemini" | "grok"
-  model: "grok-3"      # e.g. "grok-3", "grok-4-fast", "gemini-3.5-flash", or "gpt-4o-mini"
+  provider: "groq"     # "auto" | "openai" | "gemini" | "grok" | "groq"
+  model: "llama-3.3-70b-versatile"  # e.g. "llama-3.3-70b-versatile", "grok-3", "gemini-3.5-flash", or "gpt-4o-mini"
