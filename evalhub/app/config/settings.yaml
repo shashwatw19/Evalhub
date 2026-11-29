@@ -8,16 +8,16 @@ agent:
   auth_prefix: "Bearer "
 
 metrics:
-  - root_cause_accuracy
-  - recommendation_quality
-  - findings_accuracy
+  - geval_root_cause
+  - geval_findings
+  - geval_recommendations
   - tool_accuracy
   - hallucination
-  # Optional DeepEval GEval metrics (uncomment if using an LLM judge):
+  # Optional deterministic lexical metrics or composite GEval:
+  # - root_cause_accuracy
+  # - recommendation_quality
+  # - findings_accuracy
   # - geval
-  # - geval_root_cause
-  # - geval_findings
-  # - geval_recommendations
 
 reports:
   html: true
@@ -29,6 +29,6 @@ metric_thresholds:
   tool_accuracy: 80.0
 
 judge:
-  enabled: null        # null = auto-detect API keys; false = force offline heuristics
-  provider: "auto"     # "auto" | "openai" | "gemini"
-  model: null          # e.g. "gemini-2.0-flash" (if provider: "gemini") or "gpt-4o-mini"
+  enabled: true        # null = auto-detect API keys; false = force offline heuristics
+  provider: "gemini"   # "auto" | "openai" | "gemini"
+  model: "gemini-3.5-flash"  # e.g. "gemini-3.5-flash" (if provider: "gemini") or "gpt-4o-mini"

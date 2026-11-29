@@ -77,8 +77,79 @@ def resolve_deepeval_model(judge: Optional[JudgeSettings] = None) -> Optional[An
     return None
 
 
+_ID_ONLY_EVIDENCE_KEYS = frozenset({"source", "record_id", "id", "evidence_ref", "table", "type"})
+_SUCCESS_TOOL_STATUSES = frozenset({"success", "succeeded", "completed", "ok"})
+_TOOL_PAYLOAD_KEYS = ("result", "output", "response", "data")
+
+
 def _as_json_text(payload: Any) -> str:
     return json.dumps(payload, ensure_ascii=False, sort_keys=True)
+
+
+def _is_reference_only_evidence(item: Any) -> bool:
+    """Return True when an evidence item only contains identifier/source metadata with no factual content."""
+    if isinstance(item, dict):
+        return bool(item) and set(item.keys()).issubset(_ID_ONLY_EVIDENCE_KEYS)
+    if isinstance(item, str):
+        stripped = item.strip()
+        if stripped.startswith("{") and stripped.endswith("}"):
+            try:
+                parsed = json.loads(stripped)
+            except json.JSONDecodeError:
+                return False
+            return isinstance(parsed, dict) and bool(parsed) and set(parsed.keys()).issubset(_ID_ONLY_EVIDENCE_KEYS)
+    return False
+
+
+def _extract_evidence_contexts(response: InvestigationResponse) -> List[str]:
+    """Extract factual evidence strings from response.evidence_used, skipping ID-only references."""
+    if response.evidence_used:
+        contexts: List[str] = []
+        for item in response.evidence_used:
+            if item is None or _is_reference_only_evidence(item):
+                continue
+            if isinstance(item, str):
+                stripped = item.strip()
+                if stripped:
+                    contexts.append(stripped)
+            else:
+                contexts.append(_as_json_text(item))
+        return contexts
+    return [text for text in response.evidence_texts if not _is_reference_only_evidence(text)]
+
+
+def _extract_tool_call_contexts(tool_calls: List[Any]) -> List[str]:
+    """Extract serialized result/output payloads from successful structured tool_calls entries."""
+    contexts: List[str] = []
+    for entry in tool_calls:
+        if not isinstance(entry, dict):
+            continue
+        if str(entry.get("type") or "").strip().lower() == "call":
+            continue
+        status = entry.get("status")
+        if isinstance(status, str) and status.strip():
+            if status.strip().lower() not in _SUCCESS_TOOL_STATUSES:
+                continue
+
+        payload = None
+        for key in _TOOL_PAYLOAD_KEYS:
+            candidate = entry.get(key)
+            if candidate is None:
+                continue
+            if isinstance(candidate, str) and not candidate.strip():
+                continue
+            payload = candidate
+            break
+        if payload is None:
+            continue
+
+        payload_text = payload.strip() if isinstance(payload, str) else _as_json_text(payload)
+        tool_name = entry.get("name") or entry.get("tool") or entry.get("tool_name")
+        if isinstance(tool_name, str) and tool_name.strip():
+            contexts.append(f"Tool {tool_name.strip()} result: {payload_text}")
+        else:
+            contexts.append(payload_text)
+    return contexts
 
 
 class GEvalEvaluationMetric(BaseEvaluationMetric):
@@ -228,7 +299,10 @@ class HallucinationEvaluationMetric(BaseEvaluationMetric):
 
     @staticmethod
     def _build_context(scenario: GoldenScenario, response: InvestigationResponse) -> List[str]:
-        context = list(response.evidence_texts)
+        context = [
+            *_extract_evidence_contexts(response),
+            *_extract_tool_call_contexts(response.tool_calls),
+        ]
         if not context:
             context = [
                 f"Expected root cause: {scenario.expected_output.root_cause}",

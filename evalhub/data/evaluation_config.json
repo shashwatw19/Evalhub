@@ -9,9 +9,9 @@
     "auth_prefix": "Bearer "
   },
   "metrics": [
-    "root_cause_accuracy",
-    "recommendation_quality",
-    "findings_accuracy",
+    "geval_root_cause",
+    "geval_findings",
+    "geval_recommendations",
     "tool_accuracy",
     "hallucination"
   ],
@@ -24,8 +24,8 @@
     "tool_accuracy": 80.0
   },
   "judge": {
-    "enabled": null,
-    "provider": "auto",
-    "model": null
+    "enabled": true,
+    "provider": "gemini",
+    "model": "gemini-3.5-flash"
   }
 }

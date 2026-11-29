@@ -438,3 +438,83 @@ def test_main_cli_single_scenario_filter(tmp_path, monkeypatch):
             "--reports-dir", str(reports_dir),
             "--scenario-id", "DOES_NOT_EXIST",
         ])
+
+
+def test_hallucination_build_context_extracts_tool_results_and_skips_id_only_evidence(monkeypatch):
+    scenario = _make_scenario("SCEN_01_CMP104", "ALT-caa3a0ed")
+    response = InvestigationResponse(
+        summary="75% out-of-city targeting and kitchen team resignation drove 4% redemption rate.",
+        findings=["75% of targeted customers live outside Pune."],
+        root_cause="Geographical targeting mismatch and merchant staffing shock.",
+        recommendations=["Overhaul targeting to Pune residents."],
+        tool_calls=[
+            "string_only_tool_name",
+            {"type": "call", "name": "get_delivery_metrics", "args": {"campaign_id": "CMP_104"}},
+            {
+                "name": "get_delivery_metrics",
+                "status": "success",
+                "result": {"city_mismatch_pct": 75.0, "out_of_city_customers": 75},
+            },
+            {
+                "tool": "get_merchant_feedback",
+                "status": "success",
+                "output": {"feedback_text": "Executive chef resigned abruptly on Nov 16."},
+            },
+            {
+                "type": "response",
+                "name": "simulate_campaign_change",
+                "response": "{'delta': {'additional_txns': 0}}",
+            },
+            {
+                "name": "failed_tool",
+                "status": "failed",
+                "result": {"error": "should be ignored"},
+            },
+        ],
+        evidence_used=[
+            {"source": "offers_silver.offer_sends", "record_id": "CMP_104"},
+            {"source": "offers_silver.campaigns", "record_id": "CMP_104", "fact": "min_spend is 2800"},
+        ],
+    )
+
+    context = HallucinationEvaluationMetric._build_context(scenario, response)
+
+    assert len(context) == 4
+    assert '{"fact": "min_spend is 2800", "record_id": "CMP_104", "source": "offers_silver.campaigns"}' in context
+    assert not any("offers_silver.offer_sends" in item for item in context)
+    assert any("Tool get_delivery_metrics result:" in item and '"city_mismatch_pct": 75.0' in item for item in context)
+    assert any("Tool get_merchant_feedback result:" in item and "Executive chef resigned" in item for item in context)
+    assert any("Tool simulate_campaign_change result:" in item and "additional_txns" in item for item in context)
+    assert not any("should be ignored" in item for item in context)
+
+    class FakeHallucination:
+        def __init__(self, **_kwargs):
+            self.reason = "Grounded in tool call outputs."
+
+        def measure(self, test_case):
+            assert len(test_case.context) == 4
+            return 0.0
+
+    monkeypatch.setattr("app.metrics.deepeval_metrics.HallucinationMetric", FakeHallucination)
+    score = HallucinationEvaluationMetric(model="mock-model").evaluate(scenario, response)
+    assert score.passed is True
+    assert score.score == 100.0
+
+
+def test_config_uses_geval_and_configured_gemini_judge():
+    root = Path(__file__).resolve().parents[1]
+    yaml_cfg = load_config(root / "app" / "config" / "settings.yaml")
+    json_cfg = load_config(root / "data" / "evaluation_config.json")
+
+    expected_metrics = [
+        "geval_root_cause",
+        "geval_findings",
+        "geval_recommendations",
+        "tool_accuracy",
+        "hallucination",
+    ]
+    for cfg in (yaml_cfg, json_cfg):
+        assert cfg.metrics == expected_metrics
+        assert cfg.judge.enabled is True
+        assert cfg.judge.provider == "gemini"
+        assert cfg.judge.model == "gemini-3.5-flash"
