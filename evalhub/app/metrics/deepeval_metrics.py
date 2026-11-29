@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import importlib.util
 import json
 import os
 from typing import Any, Dict, List, Optional
@@ -55,6 +56,7 @@ def resolve_deepeval_model(judge: Optional[JudgeSettings] = None) -> Optional[An
 
     use_vertex = os.environ.get("GOOGLE_GENAI_USE_VERTEXAI", "false").strip().lower() == "true"
     google_key = os.environ.get("GOOGLE_API_KEY")
+    grok_key = os.environ.get("GROK_API_KEY") or os.environ.get("XAI_API_KEY")
     openai_key = os.environ.get("OPENAI_API_KEY")
 
     if provider in ("auto", "gemini") and (use_vertex or google_key):
@@ -70,6 +72,21 @@ def resolve_deepeval_model(judge: Optional[JudgeSettings] = None) -> Optional[An
                 )
         if google_key:
             return GeminiModel(model=chosen, api_key=google_key, use_vertexai=False)
+
+    if provider in ("auto", "grok") and grok_key:
+        chosen = model_name or os.environ.get("GROK_MODEL_NAME") or "grok-3"
+        if importlib.util.find_spec("xai_sdk") is not None:
+            from deepeval.models import GrokModel
+
+            return GrokModel(model=chosen, api_key=grok_key)
+
+        from deepeval.models import OpenAIModel
+
+        return OpenAIModel(
+            model=chosen,
+            api_key=grok_key,
+            base_url="https://api.x.ai/v1",
+        )
 
     if provider in ("auto", "openai") and openai_key:
         return model_name or "gpt-4o-mini"

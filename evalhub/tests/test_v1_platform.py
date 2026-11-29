@@ -196,6 +196,8 @@ def test_deepeval_metrics_offline_and_llm_mocked(monkeypatch):
     monkeypatch.delenv("OPENAI_API_KEY", raising=False)
     monkeypatch.delenv("GOOGLE_API_KEY", raising=False)
     monkeypatch.delenv("GOOGLE_GENAI_USE_VERTEXAI", raising=False)
+    monkeypatch.delenv("GROK_API_KEY", raising=False)
+    monkeypatch.delenv("XAI_API_KEY", raising=False)
 
     hall_offline = HallucinationEvaluationMetric().evaluate(scenario, response)
     assert hall_offline.mode == "offline_heuristic"
@@ -239,6 +241,8 @@ def test_deepeval_metrics_offline_and_llm_mocked(monkeypatch):
 def test_runner_and_reports_end_to_end(tmp_path, monkeypatch):
     monkeypatch.delenv("OPENAI_API_KEY", raising=False)
     monkeypatch.delenv("GOOGLE_API_KEY", raising=False)
+    monkeypatch.delenv("GROK_API_KEY", raising=False)
+    monkeypatch.delenv("XAI_API_KEY", raising=False)
 
     class StubAgent(BaseAgent):
         def invoke(self, payload):
@@ -313,6 +317,8 @@ def test_runner_and_reports_end_to_end(tmp_path, monkeypatch):
 def test_main_cli_executes_with_stubbed_http(tmp_path, monkeypatch):
     monkeypatch.delenv("OPENAI_API_KEY", raising=False)
     monkeypatch.delenv("GOOGLE_API_KEY", raising=False)
+    monkeypatch.delenv("GROK_API_KEY", raising=False)
+    monkeypatch.delenv("XAI_API_KEY", raising=False)
 
     dataset_path = tmp_path / "golden_dataset.json"
     dataset_path.write_text(
@@ -373,6 +379,8 @@ def test_main_cli_executes_with_stubbed_http(tmp_path, monkeypatch):
 def test_main_cli_single_scenario_filter(tmp_path, monkeypatch):
     monkeypatch.delenv("OPENAI_API_KEY", raising=False)
     monkeypatch.delenv("GOOGLE_API_KEY", raising=False)
+    monkeypatch.delenv("GROK_API_KEY", raising=False)
+    monkeypatch.delenv("XAI_API_KEY", raising=False)
 
     dataset_path = tmp_path / "golden_dataset.json"
     dataset_path.write_text(
@@ -502,7 +510,7 @@ def test_hallucination_build_context_extracts_tool_results_and_skips_id_only_evi
     assert score.score == 100.0
 
 
-def test_config_uses_geval_and_configured_gemini_judge():
+def test_config_uses_geval_and_configured_grok_judge():
     root = Path(__file__).resolve().parents[1]
     yaml_cfg = load_config(root / "app" / "config" / "settings.yaml")
     json_cfg = load_config(root / "data" / "evaluation_config.json")
@@ -517,5 +525,23 @@ def test_config_uses_geval_and_configured_gemini_judge():
     for cfg in (yaml_cfg, json_cfg):
         assert cfg.metrics == expected_metrics
         assert cfg.judge.enabled is True
-        assert cfg.judge.provider == "gemini"
-        assert cfg.judge.model == "gemini-3.5-flash"
+        assert cfg.judge.provider == "grok"
+        assert cfg.judge.model == "grok-3"
+
+
+def test_resolve_deepeval_model_supports_grok_api_key(monkeypatch):
+    from app.config.loader import JudgeSettings
+    from app.metrics.deepeval_metrics import resolve_deepeval_model
+
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    monkeypatch.delenv("GOOGLE_API_KEY", raising=False)
+    monkeypatch.delenv("GOOGLE_GENAI_USE_VERTEXAI", raising=False)
+    monkeypatch.delenv("GROK_API_KEY", raising=False)
+    monkeypatch.setenv("XAI_API_KEY", "xai-test-key")
+    monkeypatch.setattr("app.metrics.deepeval_metrics.importlib.util.find_spec", lambda _name: None)
+
+    judge = JudgeSettings(enabled=True, provider="grok", model="grok-3")
+    resolved = resolve_deepeval_model(judge)
+    assert resolved is not None
+    assert resolved.get_model_name() == "grok-3"
+    assert getattr(resolved, "base_url", None) == "https://api.x.ai/v1"

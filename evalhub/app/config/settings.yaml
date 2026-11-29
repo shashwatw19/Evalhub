@@ -30,5 +30,5 @@ metric_thresholds:
 
 judge:
   enabled: true        # null = auto-detect API keys; false = force offline heuristics
-  provider: "gemini"   # "auto" | "openai" | "gemini"
-  model: "gemini-3.5-flash"  # e.g. "gemini-3.5-flash" (if provider: "gemini") or "gpt-4o-mini"
+  provider: "grok"     # "auto" | "openai" | "gemini" | "grok"
+  model: "grok-3"      # e.g. "grok-3", "grok-4-fast", "gemini-3.5-flash", or "gpt-4o-mini"

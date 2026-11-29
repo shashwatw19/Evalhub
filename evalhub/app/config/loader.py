@@ -33,7 +33,7 @@ class JudgeSettings(BaseModel):
     """Optional DeepEval LLM judge configuration."""
 
     enabled: Optional[bool] = None
-    provider: Literal["auto", "openai", "gemini"] = "auto"
+    provider: Literal["auto", "openai", "gemini", "grok"] = "auto"
     model: Optional[str] = None
 
 
