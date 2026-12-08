@@ -1,0 +1,538 @@
+{
+  "run_id": "run_001",
+  "timestamp": "2026-11-28T14:51:27.516279+00:00",
+  "dataset_path": "data/golden_dataset.json",
+  "config_path": "app/config/settings.yaml",
+  "agent_endpoint": "http://localhost:8000/investigate",
+  "overall_score": 96.09,
+  "pass_threshold": 70.0,
+  "total_scenarios": 3,
+  "passed_scenarios": 3,
+  "failed_scenarios": 0,
+  "metric_breakdown": {
+    "root_cause_accuracy": 100.0,
+    "recommendation_quality": 100.0,
+    "findings_accuracy": 95.45,
+    "tool_accuracy": 93.33,
+    "hallucination": 91.67
+  },
+  "scenarios": [
+    {
+      "scenario_id": "SCEN_01_SPEND_BARRIER",
+      "alert_id": "ALT-123",
+      "input": {
+        "alert_id": "ALT-123"
+      },
+      "expected_output": {
+        "root_cause": "Spend threshold too high",
+        "recommendations": [
+          "Reduce threshold to ₹500"
+        ],
+        "findings": [
+          "Average spend is below threshold"
+        ],
+        "tools": [
+          "campaign_tool",
+          "transaction_tool"
+        ]
+      },
+      "agent_response": {
+        "summary": "Conversion drop traced to minimum spend barrier exceeding average order value.",
+        "findings": [
+          "Average spend is below threshold",
+          "Cart abandonment spiked above ₹500 tier"
+        ],
+        "root_cause": "Spend threshold too high",
+        "recommendations": [
+          "Reduce threshold to ₹500"
+        ],
+        "tool_calls": [
+          "campaign_tool",
+          "transaction_tool"
+        ],
+        "evidence_used": [
+          "Average spend is below threshold for target segment.",
+          "Spend threshold too high at ₹1000 vs ₹420 median order.",
+          "Reduce threshold to ₹500 to recover conversion."
+        ],
+        "execution_status": "completed",
+        "execution_error": null,
+        "raw_response": {
+          "summary": "Conversion drop traced to minimum spend barrier exceeding average order value.",
+          "findings": [
+            "Average spend is below threshold",
+            "Cart abandonment spiked above ₹500 tier"
+          ],
+          "root_cause": "Spend threshold too high",
+          "recommendations": [
+            "Reduce threshold to ₹500"
+          ],
+          "tool_calls": [
+            "campaign_tool",
+            "transaction_tool"
+          ],
+          "evidence_used": [
+            "Average spend is below threshold for target segment.",
+            "Spend threshold too high at ₹1000 vs ₹420 median order.",
+            "Reduce threshold to ₹500 to recover conversion."
+          ]
+        }
+      },
+      "metric_scores": {
+        "root_cause_accuracy": {
+          "name": "root_cause_accuracy",
+          "score": 100.0,
+          "passed": true,
+          "threshold": 70.0,
+          "status": "passed",
+          "explanation": "Root cause similarity score 100.0/100 (expected: 'Spend threshold too high'; actual: 'Spend threshold too high').",
+          "mode": "deterministic",
+          "details": {
+            "expected_root_cause": "Spend threshold too high",
+            "actual_root_cause": "Spend threshold too high"
+          }
+        },
+        "recommendation_quality": {
+          "name": "recommendation_quality",
+          "score": 100.0,
+          "passed": true,
+          "threshold": 70.0,
+          "status": "passed",
+          "explanation": "Matched 1 expected recommendation(s) against 1 actual recommendation(s) with score 100.0/100.",
+          "mode": "deterministic",
+          "details": {
+            "matches": [
+              {
+                "expected": "Reduce threshold to ₹500",
+                "best_match": "Reduce threshold to ₹500",
+                "score": 100.0
+              }
+            ],
+            "actual_recommendations": [
+              "Reduce threshold to ₹500"
+            ]
+          }
+        },
+        "findings_accuracy": {
+          "name": "findings_accuracy",
+          "score": 86.34,
+          "passed": true,
+          "threshold": 70.0,
+          "status": "passed",
+          "explanation": "Matched 1 expected finding(s) against 2 actual finding(s) with score 86.3/100.",
+          "mode": "deterministic",
+          "details": {
+            "matches": [
+              {
+                "expected": "Average spend is below threshold",
+                "best_match": "Average spend is below threshold",
+                "score": 100.0
+              }
+            ],
+            "actual_findings": [
+              "Average spend is below threshold",
+              "Cart abandonment spiked above ₹500 tier"
+            ]
+          }
+        },
+        "tool_accuracy": {
+          "name": "tool_accuracy",
+          "score": 100.0,
+          "passed": true,
+          "threshold": 70.0,
+          "status": "passed",
+          "explanation": "Called 2/2 expected tool(s) (missing: none, extra: none); score 100.0/100.",
+          "mode": "deterministic",
+          "details": {
+            "expected_tools": [
+              "campaign_tool",
+              "transaction_tool"
+            ],
+            "actual_tools": [
+              "campaign_tool",
+              "transaction_tool"
+            ],
+            "matched_tools": [
+              "campaign_tool",
+              "transaction_tool"
+            ],
+            "missing_tools": [],
+            "extra_tools": []
+          }
+        },
+        "hallucination": {
+          "name": "hallucination",
+          "score": 75.0,
+          "passed": true,
+          "threshold": 70.0,
+          "status": "passed",
+          "explanation": "Offline groundedness check: 3/4 claims supported by evidence/context (non-hallucination score 75.0/100).",
+          "mode": "offline_heuristic",
+          "details": {
+            "supported_claims": 3,
+            "total_claims": 4,
+            "ungrounded_claims": [
+              "Cart abandonment spiked above ₹500 tier"
+            ],
+            "context_count": 3
+          }
+        }
+      },
+      "overall_score": 92.27,
+      "passed": true
+    },
+    {
+      "scenario_id": "SCEN_02_CHANNEL_FATIGUE",
+      "alert_id": "ALT-456",
+      "input": {
+        "alert_id": "ALT-456"
+      },
+      "expected_output": {
+        "root_cause": "Excessive push notification frequency caused user opt-outs",
+        "recommendations": [
+          "Cap push notifications to 2 per week",
+          "Shift non-urgent reminders to email"
+        ],
+        "findings": [
+          "Opt-out rate spiked after daily push campaign",
+          "Email open rate remained stable"
+        ],
+        "tools": [
+          "communication_tool",
+          "customer_tool"
+        ]
+      },
+      "agent_response": {
+        "summary": "Push channel fatigue observed following daily promotional blasts.",
+        "findings": [
+          "Opt-out rate spiked after daily push campaign",
+          "Email open rate remained stable"
+        ],
+        "root_cause": "Excessive push notification frequency caused user opt-outs",
+        "recommendations": [
+          "Cap push notifications to 2 per week",
+          "Shift non-urgent reminders to email"
+        ],
+        "tool_calls": [
+          "communication_tool",
+          "customer_tool"
+        ],
+        "evidence_used": [
+          "Opt-out rate spiked after daily push campaign by 3.4x.",
+          "Email open rate remained stable at 24%.",
+          "Excessive push notification frequency caused user opt-outs.",
+          "Cap push notifications to 2 per week and shift non-urgent reminders to email."
+        ],
+        "execution_status": "completed",
+        "execution_error": null,
+        "raw_response": {
+          "summary": "Push channel fatigue observed following daily promotional blasts.",
+          "findings": [
+            "Opt-out rate spiked after daily push campaign",
+            "Email open rate remained stable"
+          ],
+          "root_cause": "Excessive push notification frequency caused user opt-outs",
+          "recommendations": [
+            "Cap push notifications to 2 per week",
+            "Shift non-urgent reminders to email"
+          ],
+          "tool_calls": [
+            "communication_tool",
+            "customer_tool"
+          ],
+          "evidence_used": [
+            "Opt-out rate spiked after daily push campaign by 3.4x.",
+            "Email open rate remained stable at 24%.",
+            "Excessive push notification frequency caused user opt-outs.",
+            "Cap push notifications to 2 per week and shift non-urgent reminders to email."
+          ]
+        }
+      },
+      "metric_scores": {
+        "root_cause_accuracy": {
+          "name": "root_cause_accuracy",
+          "score": 100.0,
+          "passed": true,
+          "threshold": 70.0,
+          "status": "passed",
+          "explanation": "Root cause similarity score 100.0/100 (expected: 'Excessive push notification frequency caused user opt-outs'; actual: 'Excessive push notification frequency caused user opt-outs').",
+          "mode": "deterministic",
+          "details": {
+            "expected_root_cause": "Excessive push notification frequency caused user opt-outs",
+            "actual_root_cause": "Excessive push notification frequency caused user opt-outs"
+          }
+        },
+        "recommendation_quality": {
+          "name": "recommendation_quality",
+          "score": 100.0,
+          "passed": true,
+          "threshold": 70.0,
+          "status": "passed",
+          "explanation": "Matched 2 expected recommendation(s) against 2 actual recommendation(s) with score 100.0/100.",
+          "mode": "deterministic",
+          "details": {
+            "matches": [
+              {
+                "expected": "Cap push notifications to 2 per week",
+                "best_match": "Cap push notifications to 2 per week",
+                "score": 100.0
+              },
+              {
+                "expected": "Shift non-urgent reminders to email",
+                "best_match": "Shift non-urgent reminders to email",
+                "score": 100.0
+              }
+            ],
+            "actual_recommendations": [
+              "Cap push notifications to 2 per week",
+              "Shift non-urgent reminders to email"
+            ]
+          }
+        },
+        "findings_accuracy": {
+          "name": "findings_accuracy",
+          "score": 100.0,
+          "passed": true,
+          "threshold": 70.0,
+          "status": "passed",
+          "explanation": "Matched 2 expected finding(s) against 2 actual finding(s) with score 100.0/100.",
+          "mode": "deterministic",
+          "details": {
+            "matches": [
+              {
+                "expected": "Opt-out rate spiked after daily push campaign",
+                "best_match": "Opt-out rate spiked after daily push campaign",
+                "score": 100.0
+              },
+              {
+                "expected": "Email open rate remained stable",
+                "best_match": "Email open rate remained stable",
+                "score": 100.0
+              }
+            ],
+            "actual_findings": [
+              "Opt-out rate spiked after daily push campaign",
+              "Email open rate remained stable"
+            ]
+          }
+        },
+        "tool_accuracy": {
+          "name": "tool_accuracy",
+          "score": 100.0,
+          "passed": true,
+          "threshold": 70.0,
+          "status": "passed",
+          "explanation": "Called 2/2 expected tool(s) (missing: none, extra: none); score 100.0/100.",
+          "mode": "deterministic",
+          "details": {
+            "expected_tools": [
+              "communication_tool",
+              "customer_tool"
+            ],
+            "actual_tools": [
+              "communication_tool",
+              "customer_tool"
+            ],
+            "matched_tools": [
+              "communication_tool",
+              "customer_tool"
+            ],
+            "missing_tools": [],
+            "extra_tools": []
+          }
+        },
+        "hallucination": {
+          "name": "hallucination",
+          "score": 100.0,
+          "passed": true,
+          "threshold": 70.0,
+          "status": "passed",
+          "explanation": "Offline groundedness check: 5/5 claims supported by evidence/context (non-hallucination score 100.0/100).",
+          "mode": "offline_heuristic",
+          "details": {
+            "supported_claims": 5,
+            "total_claims": 5,
+            "ungrounded_claims": [],
+            "context_count": 4
+          }
+        }
+      },
+      "overall_score": 100.0,
+      "passed": true
+    },
+    {
+      "scenario_id": "SCEN_03_REWARD_ELIGIBILITY_GAP",
+      "alert_id": "ALT-789",
+      "input": {
+        "alert_id": "ALT-789"
+      },
+      "expected_output": {
+        "root_cause": "New cardholders excluded by 90-day tenure rule",
+        "recommendations": [
+          "Lower tenure requirement to 30 days"
+        ],
+        "findings": [
+          "68% of targeted cohort has tenure under 90 days",
+          "Eligible conversion rate matches historical baseline"
+        ],
+        "tools": [
+          "customer_tool",
+          "campaign_tool",
+          "transaction_tool"
+        ]
+      },
+      "agent_response": {
+        "summary": "Eligibility filter excluded newly onboarded cardholders from reward campaign.",
+        "findings": [
+          "68% of targeted cohort has tenure under 90 days",
+          "Eligible conversion rate matches historical baseline"
+        ],
+        "root_cause": "New cardholders excluded by 90-day tenure rule",
+        "recommendations": [
+          "Lower tenure requirement to 30 days"
+        ],
+        "tool_calls": [
+          "customer_tool",
+          "campaign_tool"
+        ],
+        "evidence_used": [
+          "68% of targeted cohort has tenure under 90 days.",
+          "Eligible conversion rate matches historical baseline.",
+          "New cardholders excluded by 90-day tenure rule.",
+          "Lower tenure requirement to 30 days."
+        ],
+        "execution_status": "completed",
+        "execution_error": null,
+        "raw_response": {
+          "summary": "Eligibility filter excluded newly onboarded cardholders from reward campaign.",
+          "findings": [
+            "68% of targeted cohort has tenure under 90 days",
+            "Eligible conversion rate matches historical baseline"
+          ],
+          "root_cause": "New cardholders excluded by 90-day tenure rule",
+          "recommendations": [
+            "Lower tenure requirement to 30 days"
+          ],
+          "tool_calls": [
+            "customer_tool",
+            "campaign_tool"
+          ],
+          "evidence_used": [
+            "68% of targeted cohort has tenure under 90 days.",
+            "Eligible conversion rate matches historical baseline.",
+            "New cardholders excluded by 90-day tenure rule.",
+            "Lower tenure requirement to 30 days."
+          ]
+        }
+      },
+      "metric_scores": {
+        "root_cause_accuracy": {
+          "name": "root_cause_accuracy",
+          "score": 100.0,
+          "passed": true,
+          "threshold": 70.0,
+          "status": "passed",
+          "explanation": "Root cause similarity score 100.0/100 (expected: 'New cardholders excluded by 90-day tenure rule'; actual: 'New cardholders excluded by 90-day tenure rule').",
+          "mode": "deterministic",
+          "details": {
+            "expected_root_cause": "New cardholders excluded by 90-day tenure rule",
+            "actual_root_cause": "New cardholders excluded by 90-day tenure rule"
+          }
+        },
+        "recommendation_quality": {
+          "name": "recommendation_quality",
+          "score": 100.0,
+          "passed": true,
+          "threshold": 70.0,
+          "status": "passed",
+          "explanation": "Matched 1 expected recommendation(s) against 1 actual recommendation(s) with score 100.0/100.",
+          "mode": "deterministic",
+          "details": {
+            "matches": [
+              {
+                "expected": "Lower tenure requirement to 30 days",
+                "best_match": "Lower tenure requirement to 30 days",
+                "score": 100.0
+              }
+            ],
+            "actual_recommendations": [
+              "Lower tenure requirement to 30 days"
+            ]
+          }
+        },
+        "findings_accuracy": {
+          "name": "findings_accuracy",
+          "score": 100.0,
+          "passed": true,
+          "threshold": 70.0,
+          "status": "passed",
+          "explanation": "Matched 2 expected finding(s) against 2 actual finding(s) with score 100.0/100.",
+          "mode": "deterministic",
+          "details": {
+            "matches": [
+              {
+                "expected": "68% of targeted cohort has tenure under 90 days",
+                "best_match": "68% of targeted cohort has tenure under 90 days",
+                "score": 100.0
+              },
+              {
+                "expected": "Eligible conversion rate matches historical baseline",
+                "best_match": "Eligible conversion rate matches historical baseline",
+                "score": 100.0
+              }
+            ],
+            "actual_findings": [
+              "68% of targeted cohort has tenure under 90 days",
+              "Eligible conversion rate matches historical baseline"
+            ]
+          }
+        },
+        "tool_accuracy": {
+          "name": "tool_accuracy",
+          "score": 80.0,
+          "passed": true,
+          "threshold": 70.0,
+          "status": "passed",
+          "explanation": "Called 2/3 expected tool(s) (missing: ['transaction_tool'], extra: none); score 80.0/100.",
+          "mode": "deterministic",
+          "details": {
+            "expected_tools": [
+              "campaign_tool",
+              "customer_tool",
+              "transaction_tool"
+            ],
+            "actual_tools": [
+              "campaign_tool",
+              "customer_tool"
+            ],
+            "matched_tools": [
+              "campaign_tool",
+              "customer_tool"
+            ],
+            "missing_tools": [
+              "transaction_tool"
+            ],
+            "extra_tools": []
+          }
+        },
+        "hallucination": {
+          "name": "hallucination",
+          "score": 100.0,
+          "passed": true,
+          "threshold": 70.0,
+          "status": "passed",
+          "explanation": "Offline groundedness check: 4/4 claims supported by evidence/context (non-hallucination score 100.0/100).",
+          "mode": "offline_heuristic",
+          "details": {
+            "supported_claims": 4,
+            "total_claims": 4,
+            "ungrounded_claims": [],
+            "context_count": 4
+          }
+        }
+      },
+      "overall_score": 96.0,
+      "passed": true
+    }
+  ]
+}
