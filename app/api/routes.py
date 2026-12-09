@@ -1,7 +1,7 @@
 """FastAPI routes and application factory for the Agent Evaluation Platform."""
 
 from __future__ import annotations
-
+from pathlib import Path
 import uuid
 from contextlib import asynccontextmanager
 from typing import Any, Dict, List, Literal, Optional
@@ -100,9 +100,8 @@ def create_app(
 
     @app.get("/", response_class=HTMLResponse)
     def ui_home() -> str:
-        from app.ui.index import HTML_PAGE  # local module keeps startup decoupled
-
-        return HTML_PAGE
+        html_path = Path(__file__).resolve().parent.parent / "ui" / "index.html"
+        return html_path.read_text(encoding="utf-8")
 
     @app.get("/health")
     def health(request: Request) -> Dict[str, Any]:
