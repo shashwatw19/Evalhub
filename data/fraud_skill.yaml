@@ -1,0 +1,8 @@
+name: fraud-investigation-playbook
+purpose: Guide fraud alert triage decisions using case-specific evidence.
+rules:
+  - Velocity anomalies across distant cities within 30 minutes require VERIFY unless verified device/travel notice exists.
+  - Never CLEAR an unverified high-risk velocity anomaly without corroborating evidence.
+  - Flag insufficient evidence for human review rather than guessing.
+output_expectations:
+  - Lead with decision label (VERIFY, CLEAR, BLOCK, or ESCALATE) followed by concise evidence-backed justification.

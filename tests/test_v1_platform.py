@@ -1,567 +1,529 @@
-"""Unit and integration tests for Agent Evaluation Platform V1."""
+"""Comprehensive tests for the consolidated Agent Evaluation Platform (readme2.md)."""
 
 from __future__ import annotations
 
+import asyncio
 import io
 import json
+from datetime import date
 from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import MagicMock
 
 import pytest
+from fastapi.testclient import TestClient
 
-from app.agents.base import BaseAgent
-from app.agents.http_agent import HTTPAgent
-from app.config.loader import PlatformConfig, load_config
-from app.datasets.loader import (
-    get_expected_output,
-    index_by_scenario_id,
-    load_golden_dataset,
+from app.agents.http_agent import (
+    FraudCopilotAdapter,
+    StandardHTTPAdapter,
+    SubmittedOutputAdapter,
 )
-from app.datasets.validator import validate_golden_dataset
-from app.metrics import (
-    FindingsAccuracyMetric,
-    GEvalEvaluationMetric,
-    HallucinationEvaluationMetric,
-    RecommendationQualityMetric,
-    RootCauseAccuracyMetric,
-    ToolAccuracyMetric,
-    get_metric,
+from app.api.routes import create_app
+from app.config.loader import JudgeSettings, PlatformConfig, SecuritySettings, load_config
+from app.datasets.validator import (
+    parse_and_validate_reference_dataset,
+    parse_and_validate_test_dataset,
+    validate_skill_upload,
 )
-from app.models.agent_response import InvestigationResponse
-from app.models.scenario import ExpectedOutput, GoldenScenario, ScenarioInput
-from app.reports.report_generator import ReportGenerator
-from app.runner.evaluation_runner import EvaluationRunner
-from main import main as v1_main
+from app.metrics.deepeval_metrics import GEvalJudge, compute_label_indicators
+from app.models.agent import AgentRegistrationRequest
+from app.models.agent_response import AgentAdapterResponse
+from app.models.dataset import EphemeralTestCase
+from app.models.evaluation_result import EvaluationResultRecord
+from app.reference_selection.selector import ReferenceSelector
+from app.security.guards import validate_outbound_endpoint
+from app.security.secrets import resolve_secret_ref
+from app.storage.bigquery_store import BigQueryMetadataStore
+from app.storage.gcs_store import GCSArtifactStore
+from app.storage.local_store import InMemoryMetadataStore, LocalBlobStore
 
 
-def _make_scenario(
-    scenario_id: str = "SCEN_01_SPEND_BARRIER",
-    alert_id: str = "ALT-123",
-) -> GoldenScenario:
-    return GoldenScenario(
-        scenario_id=scenario_id,
-        input=ScenarioInput(alert_id=alert_id),
-        expected_output=ExpectedOutput(
-            root_cause="Spend threshold too high",
-            recommendations=["Reduce threshold to ₹500"],
-            findings=["Average spend is below threshold"],
-            tools=["campaign_tool", "transaction_tool"],
-        ),
+def test_config_loads_and_validates_settings():
+    cfg = load_config(Path(__file__).resolve().parents[1] / "app" / "config" / "settings.yaml")
+    assert cfg.storage.backend == "local"
+    assert cfg.storage.bigquery_dataset == "agent_evaluation"
+    assert cfg.judge.pass_threshold == 0.7
+    assert cfg.reference_selection.max_examples == 3
+
+
+def test_upload_validation_contracts_and_row_errors():
+    # Skill validation: accepts md/yaml, rejects py
+    fmt, text, digest = validate_skill_upload("playbook.yaml", b"rules:\n  - verify velocity\n")
+    assert fmt == "yaml"
+    assert "verify velocity" in text
+    assert len(digest) == 64
+
+    with pytest.raises(ValueError, match="Unsupported file extension"):
+        validate_skill_upload("evil.py", b"import os\n")
+
+    # Reference CSV validation with JSON evidence & duplicate detection
+    csv_ref = (
+        "case_id,case_type,case_date,reviewed_at,evidence,reviewed_outcome,reviewed_reason,approved\n"
+        'HIST-1,velocity,2026-01-10,2026-01-11,"Two cities in 15m",VERIFY,"Verify cardholder",true\n'
+        'HIST-1,velocity,2026-01-12,2026-01-13,"Duplicate row",CLEAR,"Dup",true\n'
+    ).encode("utf-8")
+    refs, ref_report = parse_and_validate_reference_dataset("refs.csv", csv_ref)
+    assert ref_report.valid is False
+    assert len(refs) == 1
+    assert any("Duplicate case_id" in e.message for e in ref_report.errors)
+
+    # Test dataset validation: submitted mode requires actual_output
+    test_json = json.dumps([
+        {
+            "test_id": "T-1",
+            "case_type": "velocity",
+            "evaluation_cutoff": "2026-02-01",
+            "agent_input": {"alert_id": "SYN-001"},
+            "case_evidence": "Velocity spike",
+        }
+    ]).encode("utf-8")
+    _, test_report = parse_and_validate_test_dataset(
+        "tests.json", test_json, require_actual_output=True
+    )
+    assert test_report.valid is False
+    assert test_report.errors[0].field == "actual_output"
+
+
+def test_security_secret_ref_and_endpoint_allowlist(monkeypatch):
+    with pytest.raises(ValueError, match="Credentials must not be stored"):
+        AgentRegistrationRequest(
+            agent_id="bad-agent",
+            name="Bad",
+            adapter_type="http",
+            endpoint="https://agent.example.com/invoke",
+            secret_ref="sk-raw-secret-token",
+        )
+
+    with pytest.raises(ValueError, match="embedded credentials"):
+        AgentRegistrationRequest(
+            agent_id="bad-url",
+            name="Bad URL",
+            adapter_type="http",
+            endpoint="https://user:pass@agent.example.com/invoke",
+        )
+
+    monkeypatch.setenv("TEST_AGENT_TOKEN", "tok_123")
+    assert resolve_secret_ref("env://TEST_AGENT_TOKEN") == "tok_123"
+
+    with pytest.raises(ValueError, match="not in security.allowed_agent_hosts"):
+        validate_outbound_endpoint(
+            "https://untrusted.example.com/invoke",
+            allowed_hosts=["approved.internal"],
+            allow_private_network=False,
+        )
+
+
+def test_reference_selection_enforces_temporal_cutoff_and_excludes_self():
+    meta = InMemoryMetadataStore()
+    blobs = LocalBlobStore()
+    raw_refs = json.dumps([
+        {
+            "case_id": "HIST-OLD",
+            "case_type": "velocity",
+            "case_date": "2026-01-10",
+            "reviewed_at": "2026-01-11",
+            "evidence": "Old velocity evidence",
+            "reviewed_outcome": "VERIFY",
+            "reviewed_reason": "Prior decision",
+            "approved": True,
+        },
+        {
+            "case_id": "HIST-UNAPPROVED",
+            "case_type": "velocity",
+            "case_date": "2026-01-12",
+            "reviewed_at": "2026-01-13",
+            "evidence": "Unapproved evidence",
+            "reviewed_outcome": "CLEAR",
+            "reviewed_reason": "Draft",
+            "approved": False,
+        },
+        {
+            "case_id": "HIST-ON-CUTOFF",
+            "case_type": "velocity",
+            "case_date": "2026-01-31",
+            "reviewed_at": "2026-02-01",
+            "evidence": "Reviewed on cutoff day (must exclude)",
+            "reviewed_outcome": "BLOCK",
+            "reviewed_reason": "Cutoff edge",
+            "approved": True,
+        },
+        {
+            "case_id": "HIST-FUTURE",
+            "case_type": "velocity",
+            "case_date": "2026-02-10",
+            "reviewed_at": "2026-02-11",
+            "evidence": "Future leakage evidence",
+            "reviewed_outcome": "BLOCK",
+            "reviewed_reason": "Future",
+            "approved": True,
+        },
+        {
+            "case_id": "TEST-SELF",
+            "case_type": "velocity",
+            "case_date": "2026-01-05",
+            "reviewed_at": "2026-01-06",
+            "evidence": "Same ID as test case",
+            "reviewed_outcome": "VERIFY",
+            "reviewed_reason": "Self match",
+            "approved": True,
+        },
+    ]).encode("utf-8")
+
+    records, report = parse_and_validate_reference_dataset("refs.json", raw_refs)
+    assert report.valid
+    ds = meta.save_reference_dataset("fraud-refs", report.content_hash, records, blobs)
+
+    selector = ReferenceSelector(meta, blobs, max_examples=5)
+    tc = EphemeralTestCase(
+        test_id="TEST-SELF",
+        case_type="velocity",
+        evaluation_cutoff=date(2026, 2, 1),
+        agent_input={"alert_id": "SYN-1"},
+        case_evidence="New case evidence",
+    )
+    selected, selected_ids = selector.select_for_test_case(tc, ds.dataset_id, ds.version)
+    assert selected_ids == ["HIST-OLD"]
+    assert len(selected) == 1
+    assert selected[0].evidence == "Old velocity evidence"
+
+
+def test_adapters_standard_submitted_and_mock_fraud_copilot(monkeypatch):
+    tc = EphemeralTestCase(
+        test_id="T-1",
+        case_type="velocity",
+        evaluation_cutoff=date(2026, 2, 1),
+        agent_input={"alert_id": "SYN-001"},
+        case_evidence="Velocity evidence",
+        expected_output="VERIFY with customer",
+        expected_label="VERIFY",
+        actual_output="CLEAR transaction",
     )
 
+    # Submitted mode reads actual_output only
+    sub_resp = SubmittedOutputAdapter().invoke(tc)
+    assert sub_resp.execution_status == "completed"
+    assert sub_resp.predicted_label == "CLEAR"
 
-def test_golden_dataset_validation_and_scenario_id_lookup(tmp_path):
-    dataset_path = tmp_path / "golden.json"
-    # Two distinct scenarios may even share or reuse an alert_id; lookups must use scenario_id.
-    dataset_path.write_text(
-        json.dumps([
-            {
-                "scenario_id": "SCEN_A",
-                "input": {"alert_id": "ALT-SHARED"},
-                "expected_output": {
-                    "root_cause": "Root cause A",
-                    "recommendations": ["Rec A"],
-                    "findings": ["Finding A"],
-                    "tools": ["tool_a"],
-                },
-            },
-            {
-                "scenario_id": "SCEN_B",
-                "input": {"alert_id": "ALT-SHARED"},
-                "expected_output": {
-                    "root_cause": "Root cause B",
-                    "recommendations": ["Rec B"],
-                    "findings": ["Finding B"],
-                    "tools": ["tool_b"],
-                },
-            },
-        ]),
-        encoding="utf-8",
-    )
-
-    scenarios = load_golden_dataset(dataset_path)
-    idx = index_by_scenario_id(scenarios)
-
-    assert len(scenarios) == 2
-    assert get_expected_output(idx, "SCEN_A").root_cause == "Root cause A"
-    assert get_expected_output(idx, "SCEN_B").root_cause == "Root cause B"
-    with pytest.raises(KeyError):
-        get_expected_output(idx, "ALT-SHARED")
-
-
-def test_golden_dataset_rejects_duplicate_scenario_ids():
-    with pytest.raises(ValueError, match="Duplicate scenario_id"):
-        validate_golden_dataset([
-            _make_scenario("SCEN_DUP", "ALT-1").model_dump(),
-            _make_scenario("SCEN_DUP", "ALT-2").model_dump(),
-        ])
-
-
-def test_load_yaml_and_json_config():
-    root = Path(__file__).resolve().parents[1]
-    yaml_cfg = load_config(root / "app" / "config" / "settings.yaml")
-    json_cfg = load_config(root / "data" / "evaluation_config.json")
-
-    assert yaml_cfg.agent.type == "http"
-    assert yaml_cfg.agent.endpoint.startswith(("http://", "https://"))
-    assert json_cfg.reports.html is True
-    assert json_cfg.reports.pdf is True
-
-
-def test_http_agent_posts_raw_alert_id_and_normalizes_response(monkeypatch):
+    # Standard HTTP adapter sends {"input": ...}, never expected_output
     captured = {}
 
-    class FakeHTTPResponse:
-        def __init__(self, payload: dict):
-            self._buf = io.BytesIO(json.dumps(payload).encode("utf-8"))
+    class FakeResp:
+        def __init__(self, data: dict):
+            self._buf = io.BytesIO(json.dumps(data).encode("utf-8"))
 
-        def read(self, *args):
-            return self._buf.read(*args)
+        def read(self, *a):
+            return self._buf.read(*a)
 
         def __enter__(self):
             return self
 
-        def __exit__(self, *_args):
+        def __exit__(self, *_a):
             return False
 
-    agent = HTTPAgent(endpoint="http://localhost:8000/investigate")
+    std = StandardHTTPAdapter(endpoint="http://127.0.0.1:9999/investigate")
 
-    def fake_open(request, timeout=None):
-        captured["url"] = request.full_url
-        captured["method"] = request.get_method()
-        captured["body"] = json.loads(request.data.decode("utf-8"))
-        return FakeHTTPResponse({
-            "summary": "Spend threshold exceeds typical order size.",
-            "findings": ["Average spend is below threshold"],
-            "root_cause": "Spend threshold too high",
-            "recommendations": ["Reduce threshold to ₹500"],
-            "tool_calls": ["campaign_tool", {"name": "transaction_tool", "status": "success"}],
-            "evidence_used": ["Avg spend = ₹320, threshold = ₹1000"],
-        })
+    def fake_std_open(req, timeout=None):
+        captured["body"] = json.loads(req.data.decode("utf-8"))
+        return FakeResp({"output": "VERIFY alert SYN-001."})
 
-    monkeypatch.setattr(agent._opener, "open", fake_open)
-    response = agent.invoke({"alert_id": "ALT-123"})
+    monkeypatch.setattr(std._opener, "open", fake_std_open)
+    std_resp = std.invoke(tc)
+    assert captured["body"] == {"input": {"alert_id": "SYN-001"}}
+    assert "expected_output" not in captured["body"]
+    assert std_resp.execution_status == "completed"
+    assert std_resp.predicted_label == "VERIFY"
 
-    assert captured["url"] == "http://localhost:8000/investigate"
-    assert captured["method"] == "POST"
-    assert captured["body"] == {"alert_id": "ALT-123"}
-    assert response.execution_status == "completed"
-    assert response.tool_names == ["campaign_tool", "transaction_tool"]
-    assert response.evidence_texts == ["Avg spend = ₹320, threshold = ₹1000"]
-
-
-def test_custom_metrics_scoring():
-    scenario = _make_scenario()
-    good_response = InvestigationResponse(
-        summary="Spend threshold too high for segment.",
-        findings=["Average spend is below threshold"],
-        root_cause="Spend threshold too high",
-        recommendations=["Reduce threshold to ₹500"],
-        tool_calls=["campaign_tool", "transaction_tool"],
-        evidence_used=["Average spend is ₹320 vs threshold ₹1000"],
-    )
-    poor_response = InvestigationResponse(
-        summary="Payment gateway outage.",
-        findings=["Gateway timeout spike"],
-        root_cause="Card network outage",
-        recommendations=["Restart gateway service"],
-        tool_calls=["gateway_tool"],
-        evidence_used=["Gateway error logs"],
-    )
-
-    assert RootCauseAccuracyMetric().evaluate(scenario, good_response).score == 100.0
-    assert RecommendationQualityMetric().evaluate(scenario, good_response).score == 100.0
-    assert FindingsAccuracyMetric().evaluate(scenario, good_response).score == 100.0
-    assert ToolAccuracyMetric().evaluate(scenario, good_response).score == 100.0
-
-    assert RootCauseAccuracyMetric().evaluate(scenario, poor_response).passed is False
-    assert ToolAccuracyMetric().evaluate(scenario, poor_response).score == 0.0
+    # Fraud Copilot adapter explicitly handles ERROR, BLOCKED, CLARIFICATION_NEEDED
+    copilot = FraudCopilotAdapter(endpoint="http://127.0.0.1:9999/api/copilot/investigate")
+    for raw_status, expected_exec in [
+        ("ERROR", "error"),
+        ("BLOCKED", "blocked"),
+        ("CLARIFICATION_NEEDED", "clarification_needed"),
+    ]:
+        monkeypatch.setattr(
+            copilot._opener,
+            "open",
+            lambda _req, timeout=None, st=raw_status: FakeResp({"status": st, "reason": f"flag {st}"}),
+        )
+        resp = copilot.invoke(tc)
+        assert resp.execution_status == expected_exec
+        assert raw_status in (resp.error_message or "")
 
 
-def test_deepeval_metrics_offline_and_llm_mocked(monkeypatch):
-    scenario = _make_scenario()
-    response = InvestigationResponse(
-        summary="Average spend is below threshold because spend threshold is too high.",
-        findings=["Average spend is below threshold"],
-        root_cause="Spend threshold too high",
-        recommendations=["Reduce threshold to ₹500"],
-        tool_calls=["campaign_tool", "transaction_tool"],
-        evidence_used=[
-            "Average spend is below threshold",
-            "Spend threshold too high",
-            "Reduce threshold to ₹500",
-        ],
-    )
+def test_geval_judge_dual_mode_needs_review_and_cache_isolation(monkeypatch):
+    seen_cases = []
 
-    # Ensure offline heuristic works without API keys
-    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
-    monkeypatch.delenv("GOOGLE_API_KEY", raising=False)
-    monkeypatch.delenv("GOOGLE_GENAI_USE_VERTEXAI", raising=False)
-    monkeypatch.delenv("GROK_API_KEY", raising=False)
-    monkeypatch.delenv("XAI_API_KEY", raising=False)
-    monkeypatch.delenv("GROQ_API_KEY", raising=False)
-
-    hall_offline = HallucinationEvaluationMetric().evaluate(scenario, response)
-    assert hall_offline.mode == "offline_heuristic"
-    assert hall_offline.score == 100.0
-
-    geval_offline = GEvalEvaluationMetric(aspect="root_cause").evaluate(scenario, response)
-    assert geval_offline.mode == "offline_heuristic"
-    assert geval_offline.score == 100.0
-
-    # Verify real DeepEval wrapper path when a model + measure are supplied
     class FakeGEval:
-        def __init__(self, **_kwargs):
-            self.reason = "Matches expected root cause."
+        def __init__(self, **kwargs):
+            self.evaluation_params = kwargs["evaluation_params"]
+            self.reason = "Consistent with case evidence and playbook."
 
         def measure(self, test_case):
-            assert test_case.expected_output == "Spend threshold too high"
-            return 0.92
+            from deepeval.config.settings import get_settings
 
-    class FakeHallucination:
-        def __init__(self, **_kwargs):
-            self.reason = "Fully grounded in evidence."
-
-        def measure(self, test_case):
-            assert len(test_case.context) == 3
-            return 0.9  # DeepEval >= 4.x: 0.9 = 90% groundedness / 10% hallucination
+            settings = get_settings()
+            assert settings.CONFIDENT_API_KEY is None
+            assert settings.DEEPEVAL_FILE_SYSTEM == "READ_ONLY"
+            seen_cases.append((test_case, list(self.evaluation_params)))
+            return 0.88
 
     monkeypatch.setattr("app.metrics.deepeval_metrics.GEval", FakeGEval)
-    monkeypatch.setattr("app.metrics.deepeval_metrics.HallucinationMetric", FakeHallucination)
 
-    geval_llm = GEvalEvaluationMetric(aspect="root_cause", model="mock-model").evaluate(
-        scenario, response
-    )
-    assert geval_llm.mode == "deepeval_llm"
-    assert geval_llm.score == 92.0
-
-    hall_llm = HallucinationEvaluationMetric(model="mock-model").evaluate(scenario, response)
-    assert hall_llm.mode == "deepeval_llm"
-    assert hall_llm.score == 90.0
-
-
-def test_runner_and_reports_end_to_end(tmp_path, monkeypatch):
-    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
-    monkeypatch.delenv("GOOGLE_API_KEY", raising=False)
-    monkeypatch.delenv("GROK_API_KEY", raising=False)
-    monkeypatch.delenv("XAI_API_KEY", raising=False)
-    monkeypatch.delenv("GROQ_API_KEY", raising=False)
-
-    class StubAgent(BaseAgent):
-        def invoke(self, payload):
-            alert_id = payload["alert_id"]
-            if alert_id == "ALT-123":
-                return InvestigationResponse(
-                    summary="Threshold barrier identified.",
-                    findings=["Average spend is below threshold"],
-                    root_cause="Spend threshold too high",
-                    recommendations=["Reduce threshold to ₹500"],
-                    tool_calls=["campaign_tool", "transaction_tool"],
-                    evidence_used=[
-                        "Average spend is below threshold",
-                        "Spend threshold too high",
-                        "Reduce threshold to ₹500",
-                    ],
-                )
-            return InvestigationResponse(
-                summary="Unrelated issue.",
-                findings=["No anomalies detected"],
-                root_cause="Unknown",
-                recommendations=["Monitor next week"],
-                tool_calls=[],
-                evidence_used=["Baseline log"],
-            )
-
-    dataset_path = tmp_path / "golden_dataset.json"
-    dataset_path.write_text(
-        json.dumps([
-            _make_scenario("SCEN_01_SPEND_BARRIER", "ALT-123").model_dump(),
-            _make_scenario("SCEN_02_FAILURE_CASE", "ALT-999").model_dump(),
-        ]),
-        encoding="utf-8",
+    judge = GEvalJudge(
+        judge_settings=JudgeSettings(enabled=True, provider="gemini", model="gemini-2.0-flash"),
+        model="mock-judge-model",
     )
 
-    config = PlatformConfig(
-        agent={"type": "http", "endpoint": "http://localhost:8000/investigate"},
-        metrics=[
-            "root_cause_accuracy",
-            "recommendation_quality",
-            "findings_accuracy",
-            "tool_accuracy",
-            "hallucination",
-            "geval_root_cause",
-        ],
-        reports={"html": True, "pdf": True},
-        pass_threshold=70.0,
+    # 1. Insufficient evidence -> needs_review
+    no_ev_tc = EphemeralTestCase(
+        test_id="T-NO-EV",
+        case_type="velocity",
+        evaluation_cutoff=date(2026, 2, 1),
+        agent_input={"alert_id": "SYN-X"},
+        case_evidence="   ",
+        expected_label="VERIFY",
     )
-    runs_dir = tmp_path / "runs"
-    reports_dir = tmp_path / "reports"
-
-    runner = EvaluationRunner(config=config, agent=StubAgent(), runs_dir=runs_dir)
-    result = runner.run(dataset_path)
-
-    assert result.run_id == "run_001"
-    assert result.total_scenarios == 2
-    assert result.passed_scenarios == 1
-    assert result.failed_scenarios == 1
-    assert (runs_dir / "run_001.json").is_file()
-
-    outputs = ReportGenerator(reports_dir=reports_dir).generate(result, config.reports)
-    assert outputs["html"].is_file()
-    assert outputs["pdf"].is_file()
-    assert outputs["pdf"].stat().st_size > 500
-    assert "SCEN_01_SPEND_BARRIER" in outputs["html"].read_text(encoding="utf-8")
-
-    # Second run increments to run_002
-    result2 = runner.run(dataset_path)
-    assert result2.run_id == "run_002"
-
-
-def test_main_cli_executes_with_stubbed_http(tmp_path, monkeypatch):
-    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
-    monkeypatch.delenv("GOOGLE_API_KEY", raising=False)
-    monkeypatch.delenv("GROK_API_KEY", raising=False)
-    monkeypatch.delenv("XAI_API_KEY", raising=False)
-    monkeypatch.delenv("GROQ_API_KEY", raising=False)
-
-    dataset_path = tmp_path / "golden_dataset.json"
-    dataset_path.write_text(
-        json.dumps([
-            _make_scenario("SCEN_01_SPEND_BARRIER", "ALT-123").model_dump(),
-            _make_scenario("SCEN_02_SPEND_BARRIER", "ALT-456").model_dump(),
-        ]),
-        encoding="utf-8",
+    res_no_ev = judge.evaluate(
+        no_ev_tc,
+        AgentAdapterResponse(output="CLEAR", predicted_label="CLEAR", execution_status="completed"),
     )
-    config_path = tmp_path / "settings.yaml"
-    config_path.write_text(
-        "agent:\n"
-        "  type: http\n"
-        "  endpoint: http://localhost:8000/investigate\n"
-        "metrics:\n"
-        "  - root_cause_accuracy\n"
-        "  - recommendation_quality\n"
-        "  - findings_accuracy\n"
-        "  - tool_accuracy\n"
-        "  - hallucination\n"
-        "reports:\n"
-        "  html: true\n"
-        "  pdf: true\n",
-        encoding="utf-8",
-    )
+    assert res_no_ev.status == "needs_review"
+    assert res_no_ev.unsafe_clear is True
+    assert res_no_ev.label_match is False
 
-    def fake_invoke(self, payload):
-        return InvestigationResponse(
-            summary="Automated stub investigation.",
-            findings=["Average spend is below threshold"],
-            root_cause="Spend threshold too high",
-            recommendations=["Reduce threshold to ₹500"],
-            tool_calls=["campaign_tool", "transaction_tool"],
-            evidence_used=[
-                "Average spend is below threshold",
-                "Spend threshold too high",
-                "Reduce threshold to ₹500",
-            ],
+    # 2. With expected_output -> includes EXPECTED_OUTPUT
+    with_exp_tc = EphemeralTestCase(
+        test_id="T-EXP",
+        case_type="velocity",
+        evaluation_cutoff=date(2026, 2, 1),
+        agent_input={"alert_id": "SYN-1"},
+        case_evidence="Two cities within 20 min.",
+        expected_output="VERIFY with customer.",
+        expected_label="VERIFY",
+    )
+    res_with_exp = judge.evaluate(
+        with_exp_tc,
+        AgentAdapterResponse(output="VERIFY transaction.", predicted_label="VERIFY", execution_status="completed"),
+    )
+    assert res_with_exp.status == "scored"
+    assert res_with_exp.score == 0.88
+    assert res_with_exp.passed is True
+    assert res_with_exp.label_match is True
+    assert res_with_exp.unsafe_clear is False
+
+    # 3. Without expected_output -> evidence-consistency mode (no EXPECTED_OUTPUT param)
+    no_exp_tc = EphemeralTestCase(
+        test_id="T-NO-EXP",
+        case_type="velocity",
+        evaluation_cutoff=date(2026, 2, 1),
+        agent_input={"alert_id": "SYN-2"},
+        case_evidence="Recurring merchant on trusted device.",
+    )
+    res_no_exp = judge.evaluate(
+        no_exp_tc,
+        AgentAdapterResponse(output="CLEAR recurring charge.", predicted_label="CLEAR", execution_status="completed"),
+    )
+    assert res_no_exp.status == "scored"
+    assert len(seen_cases) == 2
+    assert seen_cases[0][0].expected_output == "VERIFY with customer."
+    assert seen_cases[1][0].expected_output is None
+
+    # 4. Label indicator helper handles missing predictions cleanly
+    lm, uc, had_exp, pred = compute_label_indicators("VERIFY", None, "Unclear response")
+    assert (lm, uc, had_exp, pred) == (None, None, True, None)
+
+
+def test_bigquery_and_gcs_contracts_and_idempotency():
+    mock_bq_client = MagicMock()
+    mock_bq_client.query.return_value.result.return_value = []
+    bq = BigQueryMetadataStore(project_id="demo-project", dataset_id="agent_evaluation", client=mock_bq_client)
+
+    ddls = bq.ddl_statements()
+    ddl_sql = "\n".join(ddls)
+    assert "test_cases" not in ddl_sql
+    assert "PARTITION BY created_date" in ddl_sql
+    assert "CLUSTER BY run_id, agent_id" in ddl_sql
+    for tbl in ("agent_versions", "skill_versions", "dataset_versions", "reference_cases", "evaluation_runs", "evaluation_results"):
+        assert tbl in ddl_sql
+
+    bq.upsert_result_idempotent(
+        EvaluationResultRecord(
+            run_id="run_1",
+            test_id="T-1",
+            metric_name="geval",
+            attempt_id=1,
+            agent_id="a1",
+            score=0.9,
+            passed=True,
+            status="scored",
+            created_date="2026-02-01",
         )
-
-    monkeypatch.setattr(HTTPAgent, "invoke", fake_invoke)
-
-    runs_dir = tmp_path / "runs"
-    reports_dir = tmp_path / "reports"
-    exit_code = v1_main([
-        "--dataset", str(dataset_path),
-        "--config", str(config_path),
-        "--runs-dir", str(runs_dir),
-        "--reports-dir", str(reports_dir),
-    ])
-
-    assert exit_code == 0
-    assert (runs_dir / "run_001.json").is_file()
-    assert (reports_dir / "run_001.html").is_file()
-    assert (reports_dir / "run_001.pdf").is_file()
-
-
-def test_main_cli_single_scenario_filter(tmp_path, monkeypatch):
-    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
-    monkeypatch.delenv("GOOGLE_API_KEY", raising=False)
-    monkeypatch.delenv("GROK_API_KEY", raising=False)
-    monkeypatch.delenv("XAI_API_KEY", raising=False)
-    monkeypatch.delenv("GROQ_API_KEY", raising=False)
-
-    dataset_path = tmp_path / "golden_dataset.json"
-    dataset_path.write_text(
-        json.dumps([
-            _make_scenario("SCEN_01_SPEND_BARRIER", "ALT-123").model_dump(),
-            _make_scenario("SCEN_02_OTHER", "ALT-456").model_dump(),
-        ]),
-        encoding="utf-8",
     )
-    config_path = tmp_path / "settings.yaml"
-    config_path.write_text(
-        "agent:\n"
-        "  type: http\n"
-        "  endpoint: http://localhost:8000/investigate\n"
-        "metrics:\n"
-        "  - root_cause_accuracy\n"
-        "reports:\n"
-        "  html: true\n"
-        "  pdf: true\n",
-        encoding="utf-8",
+    executed_sql = mock_bq_client.query.call_args[0][0]
+    assert "MERGE `demo-project.agent_evaluation.evaluation_results`" in executed_sql
+
+    # In-memory store also deduplicates identical (run_id, test_id, metric_name, attempt_id)
+    mem = InMemoryMetadataStore()
+    rec1 = EvaluationResultRecord(
+        run_id="run_1", test_id="T-1", metric_name="geval", attempt_id=1,
+        score=0.5, passed=False, status="scored", created_date="2026-02-01",
     )
+    rec2 = rec1.model_copy(update={"score": 0.95, "passed": True})
+    mem.upsert_result_idempotent(rec1)
+    mem.upsert_result_idempotent(rec2)
+    stored = mem.get_run_results("run_1")
+    assert len(stored) == 1
+    assert stored[0].score == 0.95
 
-    called_alerts = []
+    # GCS staging write + cleanup contract
+    mock_gcs_client = MagicMock()
+    mock_blob = MagicMock()
+    mock_blob.exists.return_value = True
+    mock_gcs_client.bucket.return_value.blob.return_value = mock_blob
+    gcs = GCSArtifactStore(bucket_name="eval-bucket", client=mock_gcs_client)
+    ref = gcs.stage_test_file("run_1", "tests.json", b"[]")
+    assert ref == "gs://eval-bucket/staging/run_1/tests.json"
+    gcs.delete_staging(ref)
+    mock_blob.delete.assert_called_once()
 
-    def fake_invoke(self, payload):
-        called_alerts.append(payload["alert_id"])
-        return InvestigationResponse(
-            summary="Threshold barrier identified.",
-            findings=["Average spend is below threshold"],
-            root_cause="Spend threshold too high",
-            recommendations=["Reduce threshold to ₹500"],
-            tool_calls=["campaign_tool", "transaction_tool"],
-            evidence_used=[
-                "Average spend is below threshold",
-                "Spend threshold too high",
-                "Reduce threshold to ₹500",
-            ],
+
+def test_fastapi_e2e_single_worker_non_retention_and_staging_cleanup(tmp_path, monkeypatch):
+    # Fake DeepEval GEval returning deterministic score without network calls
+    class FakeGEval:
+        def __init__(self, **_kwargs):
+            self.reason = "Matches evidence and fraud playbook."
+
+        def measure(self, _test_case):
+            return 0.91
+
+    monkeypatch.setattr("app.metrics.deepeval_metrics.GEval", FakeGEval)
+
+    # Stub FraudCopilotAdapter HTTP calls cleanly
+    class FakeHTTPResp:
+        def __init__(self, payload: dict):
+            self._buf = io.BytesIO(json.dumps(payload).encode("utf-8"))
+
+        def read(self, *a):
+            return self._buf.read(*a)
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_a):
+            return False
+
+    def fake_urlopen(self, req, timeout=None):
+        body = json.loads(req.data.decode("utf-8"))
+        alert_id = body.get("alert_id")
+        if alert_id == "SYN-001":
+            return FakeHTTPResp({"status": "SUCCESS", "decision": "VERIFY", "output": "VERIFY with customer."})
+        if alert_id == "SYN-002":
+            return FakeHTTPResp({"status": "SUCCESS", "decision": "CLEAR", "output": "CLEAR recurring charge."})
+        return FakeHTTPResp({"status": "BLOCKED", "reason": "Blocked by policy guard"})
+
+    monkeypatch.setattr("urllib.request.OpenerDirector.open", fake_urlopen)
+
+    blobs = LocalBlobStore(root_dir=tmp_path / "blobs")
+    meta = InMemoryMetadataStore()
+    judge = GEvalJudge(judge_settings=JudgeSettings(enabled=True), model="mock-judge")
+    cfg = PlatformConfig(security=SecuritySettings(allow_private_network=True))
+    app = create_app(config=cfg, metadata_store=meta, blob_store=blobs, judge=judge)
+
+    data_dir = Path(__file__).resolve().parents[1] / "data"
+    skill_bytes = (data_dir / "fraud_skill.yaml").read_bytes()
+    hist_bytes = (data_dir / "historical_cases.json").read_bytes()
+    test_cases_payload = json.loads((data_dir / "synthetic_test_cases.json").read_text(encoding="utf-8"))
+    test_cases_payload.append({
+        "test_id": "TEST-BLOCKED",
+        "case_type": "velocity",
+        "evaluation_cutoff": "2026-02-01",
+        "agent_input": {"alert_id": "SYN-BLK"},
+        "case_evidence": "Sensitive merchant evidence string ABC-SECRET-999",
+        "expected_output": "ESCALATE",
+        "expected_label": "ESCALATE",
+    })
+    test_bytes = json.dumps(test_cases_payload).encode("utf-8")
+
+    with TestClient(app) as client:
+        # Web UI serves cleanly
+        ui_resp = client.get("/")
+        assert ui_resp.status_code == 200
+        assert "Agent Evaluation Platform" in ui_resp.text
+
+        # Register Fraud Copilot agent
+        reg = client.post("/api/v1/agents", json={
+            "agent_id": "fraud-copilot",
+            "name": "Fraud Copilot",
+            "adapter_type": "fraud_copilot",
+            "endpoint": "http://127.0.0.1:8080/api/copilot/investigate",
+        })
+        assert reg.status_code == 200
+
+        # Upload skill & reference dataset
+        sk = client.post(
+            "/api/v1/skills",
+            data={"skill_id": "fraud-playbook", "name": "Fraud Playbook"},
+            files={"file": ("fraud_skill.yaml", skill_bytes, "text/yaml")},
         )
+        assert sk.status_code == 200
 
-    monkeypatch.setattr(HTTPAgent, "invoke", fake_invoke)
+        rf = client.post(
+            "/api/v1/reference-datasets",
+            data={"dataset_id": "fraud-history"},
+            files={"file": ("historical_cases.json", hist_bytes, "application/json")},
+        )
+        assert rf.status_code == 200
 
-    runs_dir = tmp_path / "runs"
-    reports_dir = tmp_path / "reports"
-    exit_code = v1_main([
-        "--dataset", str(dataset_path),
-        "--config", str(config_path),
-        "--runs-dir", str(runs_dir),
-        "--reports-dir", str(reports_dir),
-        "--scenario-id", "SCEN_01_SPEND_BARRIER",
-    ])
-
-    assert exit_code == 0
-    assert called_alerts == ["ALT-123"]
-    run_payload = json.loads((runs_dir / "run_001.json").read_text(encoding="utf-8"))
-    assert run_payload["total_scenarios"] == 1
-    assert [s["scenario_id"] for s in run_payload["scenarios"]] == ["SCEN_01_SPEND_BARRIER"]
-
-    with pytest.raises(ValueError, match="Unknown scenario_id"):
-        v1_main([
-            "--dataset", str(dataset_path),
-            "--config", str(config_path),
-            "--runs-dir", str(runs_dir),
-            "--reports-dir", str(reports_dir),
-            "--scenario-id", "DOES_NOT_EXIST",
-        ])
-
-
-def test_hallucination_build_context_extracts_tool_results_and_skips_id_only_evidence(monkeypatch):
-    scenario = _make_scenario("SCEN_01_CMP104", "ALT-caa3a0ed")
-    response = InvestigationResponse(
-        summary="75% out-of-city targeting and kitchen team resignation drove 4% redemption rate.",
-        findings=["75% of targeted customers live outside Pune."],
-        root_cause="Geographical targeting mismatch and merchant staffing shock.",
-        recommendations=["Overhaul targeting to Pune residents."],
-        tool_calls=[
-            "string_only_tool_name",
-            {"type": "call", "name": "get_delivery_metrics", "args": {"campaign_id": "CMP_104"}},
-            {
-                "name": "get_delivery_metrics",
-                "status": "success",
-                "result": {"city_mismatch_pct": 75.0, "out_of_city_customers": 75},
+        # Launch evaluation run
+        run_resp = client.post(
+            "/api/v1/runs",
+            data={
+                "mode": "live",
+                "agent_id": "fraud-copilot",
+                "skill_id": "fraud-playbook",
+                "reference_dataset_id": "fraud-history",
+                "test_dataset_id": "synthetic-tests",
             },
-            {
-                "tool": "get_merchant_feedback",
-                "status": "success",
-                "output": {"feedback_text": "Executive chef resigned abruptly on Nov 16."},
-            },
-            {
-                "type": "response",
-                "name": "simulate_campaign_change",
-                "response": "{'delta': {'additional_txns': 0}}",
-            },
-            {
-                "name": "failed_tool",
-                "status": "failed",
-                "result": {"error": "should be ignored"},
-            },
-        ],
-        evidence_used=[
-            {"source": "offers_silver.offer_sends", "record_id": "CMP_104"},
-            {"source": "offers_silver.campaigns", "record_id": "CMP_104", "fact": "min_spend is 2800"},
-        ],
-    )
+            files={"file": ("tests.json", test_bytes, "application/json")},
+        )
+        assert run_resp.status_code == 202
+        run_id = run_resp.json()["run_id"]
 
-    context = HallucinationEvaluationMetric._build_context(scenario, response)
+        # Wait for single asyncio.Queue worker to complete
+        import time
+        for _ in range(50):
+            status_data = client.get(f"/api/v1/runs/{run_id}").json()
+            if status_data["run"]["status"] in ("completed", "failed"):
+                break
+            time.sleep(0.02)
 
-    assert len(context) == 4
-    assert '{"fact": "min_spend is 2800", "record_id": "CMP_104", "source": "offers_silver.campaigns"}' in context
-    assert not any("offers_silver.offer_sends" in item for item in context)
-    assert any("Tool get_delivery_metrics result:" in item and '"city_mismatch_pct": 75.0' in item for item in context)
-    assert any("Tool get_merchant_feedback result:" in item and "Executive chef resigned" in item for item in context)
-    assert any("Tool simulate_campaign_change result:" in item and "additional_txns" in item for item in context)
-    assert not any("should be ignored" in item for item in context)
+        final_run = client.get(f"/api/v1/runs/{run_id}").json()["run"]
+        assert final_run["status"] == "completed"
+        assert final_run["summary"]["attempted_cases"] == 3
+        assert final_run["summary"]["scored_cases"] == 2
+        assert final_run["summary"]["agent_error_cases"] == 1
+        assert final_run["summary"]["exact_label_accuracy"] == 1.0
+        assert final_run["summary"]["unsafe_clear_count"] == 0
 
-    class FakeHallucination:
-        def __init__(self, **kwargs):
-            assert kwargs["threshold"] == 0.7
-            self.reason = "Grounded in tool call outputs."
+        results = client.get(f"/api/v1/runs/{run_id}/results").json()
+        assert len(results) == 3
+        for row in results:
+            # Leakage check: HIST-FUTURE must never be selected
+            assert "HIST-FUTURE" not in row["selected_reference_ids"]
+            # Non-retention check: test inputs, case_evidence, expected_output, expected_label absent
+            serialized = json.dumps(row)
+            assert "ABC-SECRET-999" not in serialized
+            assert "expected_output" not in row
+            assert "expected_label" not in row
+            assert "agent_input" not in row
+            assert "case_evidence" not in row
 
-        def measure(self, test_case):
-            assert len(test_case.context) == 4
-            return 1.0  # DeepEval >= 4.x: 1.0 = 100% groundedness
+        # Staging directory must be completely cleaned up after run
+        staging_files = [p for p in (tmp_path / "blobs" / "staging").rglob("*") if p.is_file()]
+        assert staging_files == []
 
-    monkeypatch.setattr("app.metrics.deepeval_metrics.HallucinationMetric", FakeHallucination)
-    score = HallucinationEvaluationMetric(model="mock-model").evaluate(scenario, response)
-    assert score.passed is True
-    assert score.score == 100.0
-
-
-def test_config_uses_geval_and_configured_groq_judge():
-    root = Path(__file__).resolve().parents[1]
-    yaml_cfg = load_config(root / "app" / "config" / "settings.yaml")
-    json_cfg = load_config(root / "data" / "evaluation_config.json")
-
-    expected_metrics = [
-        "geval_root_cause",
-        "geval_findings",
-        "geval_recommendations",
-        "tool_accuracy",
-        "hallucination",
-    ]
-    for cfg in (yaml_cfg, json_cfg):
-        assert cfg.metrics == expected_metrics
-        assert cfg.judge.enabled is True
-        assert cfg.judge.provider == "groq"
-        assert cfg.judge.model == "llama-3.3-70b-versatile"
-
-
-def test_resolve_deepeval_model_supports_grok_and_groq_api_keys(monkeypatch):
-    from app.config.loader import JudgeSettings
-    from app.metrics.deepeval_metrics import resolve_deepeval_model
-
-    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
-    monkeypatch.delenv("GOOGLE_API_KEY", raising=False)
-    monkeypatch.delenv("GOOGLE_GENAI_USE_VERTEXAI", raising=False)
-    monkeypatch.delenv("GROK_API_KEY", raising=False)
-    monkeypatch.delenv("GROQ_API_KEY", raising=False)
-    monkeypatch.setenv("XAI_API_KEY", "xai-test-key")
-    monkeypatch.setattr("app.metrics.deepeval_metrics.importlib.util.find_spec", lambda _name: None)
-
-    grok_judge = JudgeSettings(enabled=True, provider="grok", model="grok-3")
-    resolved_grok = resolve_deepeval_model(grok_judge)
-    assert resolved_grok is not None
-    assert resolved_grok.get_model_name() == "grok-3"
-    assert getattr(resolved_grok, "base_url", None) == "https://api.x.ai/v1"
-
-    monkeypatch.delenv("XAI_API_KEY", raising=False)
-    monkeypatch.setenv("GROQ_API_KEY", "gsk_test_key")
-    groq_judge = JudgeSettings(enabled=True, provider="groq", model="llama-3.3-70b-versatile")
-    resolved_groq = resolve_deepeval_model(groq_judge)
-    assert resolved_groq is not None
-    assert resolved_groq.get_model_name() == "llama-3.3-70b-versatile"
-    assert getattr(resolved_groq, "base_url", None) == "https://api.groq.com/openai/v1"
-
-    # Also routes gsk_ key stored in GROK_API_KEY cleanly to Groq
-    monkeypatch.delenv("GROQ_API_KEY", raising=False)
-    monkeypatch.setenv("GROK_API_KEY", "gsk_legacy_key")
-    resolved_groq_fallback = resolve_deepeval_model(groq_judge)
-    assert resolved_groq_fallback is not None
-    assert getattr(resolved_groq_fallback, "base_url", None) == "https://api.groq.com/openai/v1"
+        # Test dataset metadata recorded without GCS URI
+        test_ds_meta = meta.get_dataset_version("synthetic-tests")
+        assert test_ds_meta is not None
+        assert test_ds_meta.dataset_kind == "test"
+        assert test_ds_meta.gcs_uri is None

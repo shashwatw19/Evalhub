@@ -1,0 +1,202 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Agent Evaluation Platform</title>
+  <style>
+    :root { --bg: #0f172a; --card: #1e293b; --text: #e2e8f0; --muted: #94a3b8; --accent: #38bdf8; --border: #334155; }
+    body { font-family: system-ui, -apple-system, sans-serif; background: var(--bg); color: var(--text); margin: 0; padding: 24px; line-height: 1.5; }
+    .container { max-width: 1120px; margin: 0 auto; }
+    h1, h2, h3 { margin-top: 0; }
+    .subtitle { color: var(--muted); margin-bottom: 24px; }
+    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 16px; margin-bottom: 24px; }
+    .card { background: var(--card); border: 1px solid var(--border); border-radius: 10px; padding: 18px; }
+    label { display: block; font-size: 0.85rem; color: var(--muted); margin-top: 10px; }
+    input, select, button { width: 100%; box-sizing: border-box; margin-top: 4px; padding: 8px 10px; border-radius: 6px; border: 1px solid var(--border); background: #0b1220; color: var(--text); font-size: 0.9rem; }
+    button { background: var(--accent); color: #082f49; font-weight: 600; border: none; cursor: pointer; margin-top: 14px; }
+    button:hover { opacity: 0.92; }
+    table { width: 100%; border-collapse: collapse; margin-top: 12px; font-size: 0.88rem; }
+    th, td { text-align: left; padding: 8px 10px; border-bottom: 1px solid var(--border); vertical-align: top; }
+    th { color: var(--muted); font-weight: 600; }
+    .badge { display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: 0.75rem; font-weight: 600; }
+    .scored, .completed { background: rgba(34,197,94,0.2); color: #86efac; }
+    .needs_review { background: rgba(245,158,11,0.2); color: #fde68a; }
+    .agent_error, .judge_error, .failed { background: rgba(239,68,68,0.2); color: #fca5a5; }
+    .running, .queued { background: rgba(56,189,248,0.2); color: #7dd3fc; }
+    .msg { margin-top: 8px; font-size: 0.85rem; color: var(--accent); white-space: pre-wrap; }
+    code { background: #0b1220; padding: 2px 5px; border-radius: 4px; font-size: 0.82rem; }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <h1>Agent Evaluation Platform</h1>
+    <p class="subtitle">DeepEval G-Eval &bull; Versioned Skills &amp; Reference Cases &bull; Ephemeral Test Staging &bull; Single asyncio.Queue Worker</p>
+
+    <div class="grid">
+      <div class="card">
+        <h3>1. Register Agent</h3>
+        <label>Agent ID <input id="agent_id" value="fraud-copilot" /></label>
+        <label>Name <input id="agent_name" value="Fraud Copilot" /></label>
+        <label>Adapter Type
+          <select id="adapter_type">
+            <option value="fraud_copilot">fraud_copilot (/api/copilot/investigate)</option>
+            <option value="http">http (standard {"input"} -&gt; {"output"})</option>
+            <option value="submitted">submitted (offline actual_output)</option>
+          </select>
+        </label>
+        <label>Endpoint URL <input id="endpoint" value="http://127.0.0.1:8080/api/copilot/investigate" /></label>
+        <label>Secret Reference (optional) <input id="secret_ref" placeholder="env://AGENT_TOKEN or projects/.../secrets/..." /></label>
+        <button onclick="registerAgent()">Register Agent Version</button>
+        <div id="agent_msg" class="msg"></div>
+      </div>
+
+      <div class="card">
+        <h3>2. Upload Skill / Playbook</h3>
+        <label>Skill ID <input id="skill_id" value="fraud-playbook" /></label>
+        <label>Skill Name <input id="skill_name" value="Fraud Investigation Playbook" /></label>
+        <label>Markdown / YAML File <input id="skill_file" type="file" accept=".md,.markdown,.yaml,.yml" /></label>
+        <button onclick="uploadSkill()">Upload Skill</button>
+        <div id="skill_msg" class="msg"></div>
+      </div>
+
+      <div class="card">
+        <h3>3. Upload Historical Reference Cases</h3>
+        <label>Dataset ID <input id="ref_dataset_id" value="fraud-history" /></label>
+        <label>JSON / CSV File <input id="ref_file" type="file" accept=".json,.csv" /></label>
+        <button onclick="uploadRefDataset()">Upload Reference Dataset</button>
+        <div id="ref_msg" class="msg"></div>
+      </div>
+    </div>
+
+    <div class="card" style="margin-bottom: 24px;">
+      <h3>4. Start Evaluation Run</h3>
+      <div class="grid" style="margin-bottom: 0;">
+        <div>
+          <label>Mode
+            <select id="run_mode">
+              <option value="live">live (call agent adapter)</option>
+              <option value="submitted">submitted (evaluate actual_output)</option>
+            </select>
+          </label>
+          <label>Agent ID <input id="run_agent_id" value="fraud-copilot" /></label>
+        </div>
+        <div>
+          <label>Skill ID (optional) <input id="run_skill_id" value="fraud-playbook" /></label>
+          <label>Reference Dataset ID (optional) <input id="run_ref_id" value="fraud-history" /></label>
+        </div>
+        <div>
+          <label>Test Dataset ID <input id="test_dataset_id" value="synthetic-tests" /></label>
+          <label>Ephemeral Test Cases (JSON / CSV) <input id="test_file" type="file" accept=".json,.csv" /></label>
+        </div>
+      </div>
+      <button onclick="startRun()">Stage Tests &amp; Enqueue Run</button>
+      <div id="run_msg" class="msg"></div>
+    </div>
+
+    <div class="card" style="margin-bottom: 24px;">
+      <div style="display:flex; justify-content:space-between; align-items:center;">
+        <h3>Evaluation Runs</h3>
+        <button style="width:auto; margin-top:0;" onclick="loadRuns()">Refresh Runs</button>
+      </div>
+      <table>
+        <thead>
+          <tr><th>Run ID</th><th>Mode</th><th>Status</th><th>Mean Score</th><th>Pass Rate</th><th>Label Acc</th><th>Unsafe CLEAR</th><th>Counts</th><th>Actions</th></tr>
+        </thead>
+        <tbody id="runs_body"></tbody>
+      </table>
+    </div>
+
+    <div class="card" id="results_card" style="display:none;">
+      <h3 id="results_title">Run Per-Case Results</h3>
+      <p class="subtitle" style="margin-bottom:8px;">Test inputs, case evidence, and expected labels are never persisted.</p>
+      <table>
+        <thead>
+          <tr><th>Test ID</th><th>Status</th><th>Score</th><th>Predicted</th><th>Label Match</th><th>Unsafe CLEAR</th><th>Ref IDs</th><th>Agent Output</th><th>Judge Reason / Error</th></tr>
+        </thead>
+        <tbody id="results_body"></tbody>
+      </table>
+    </div>
+  </div>
+
+  <script>
+    async function registerAgent() {
+      const payload = {
+        agent_id: document.getElementById('agent_id').value,
+        name: document.getElementById('agent_name').value,
+        adapter_type: document.getElementById('adapter_type').value,
+        endpoint: document.getElementById('endpoint').value || null,
+        secret_ref: document.getElementById('secret_ref').value || null
+      };
+      const r = await fetch('/api/v1/agents', { method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(payload) });
+      document.getElementById('agent_msg').textContent = await r.text();
+    }
+    async function uploadSkill() {
+      const fd = new FormData();
+      fd.append('skill_id', document.getElementById('skill_id').value);
+      fd.append('name', document.getElementById('skill_name').value);
+      fd.append('file', document.getElementById('skill_file').files[0]);
+      const r = await fetch('/api/v1/skills', { method: 'POST', body: fd });
+      document.getElementById('skill_msg').textContent = await r.text();
+    }
+    async function uploadRefDataset() {
+      const fd = new FormData();
+      fd.append('dataset_id', document.getElementById('ref_dataset_id').value);
+      fd.append('file', document.getElementById('ref_file').files[0]);
+      const r = await fetch('/api/v1/reference-datasets', { method: 'POST', body: fd });
+      document.getElementById('ref_msg').textContent = await r.text();
+    }
+    async function startRun() {
+      const fd = new FormData();
+      fd.append('mode', document.getElementById('run_mode').value);
+      fd.append('agent_id', document.getElementById('run_agent_id').value);
+      fd.append('skill_id', document.getElementById('run_skill_id').value);
+      fd.append('reference_dataset_id', document.getElementById('run_ref_id').value);
+      fd.append('test_dataset_id', document.getElementById('test_dataset_id').value);
+      fd.append('file', document.getElementById('test_file').files[0]);
+      const r = await fetch('/api/v1/runs', { method: 'POST', body: fd });
+      document.getElementById('run_msg').textContent = await r.text();
+      loadRuns();
+    }
+    async function loadRuns() {
+      const r = await fetch('/api/v1/runs');
+      const runs = await r.json();
+      const body = document.getElementById('runs_body');
+      body.innerHTML = runs.map(run => {
+        const s = run.summary || {};
+        return `<tr>
+          <td><code>${run.run_id}</code></td>
+          <td>${run.mode}</td>
+          <td><span class="badge ${run.status}">${run.status}</span></td>
+          <td>${s.mean_judge_score ?? '-'}</td>
+          <td>${s.judge_pass_rate ?? '-'}</td>
+          <td>${s.exact_label_accuracy ?? '-'} (${s.label_accuracy_denominator ?? 0}/${s.expected_label_cases ?? 0})</td>
+          <td>${s.unsafe_clear_count ?? 0}</td>
+          <td>scored:${s.scored_cases ?? 0}, rev:${s.needs_review_cases ?? 0}, aErr:${s.agent_error_cases ?? 0}, jErr:${s.judge_error_cases ?? 0}</td>
+          <td><button style="margin-top:0;" onclick="loadResults('${run.run_id}')">Inspect</button></td>
+        </tr>`;
+      }).join('');
+    }
+    async function loadResults(runId) {
+      const r = await fetch(`/api/v1/runs/${runId}/results`);
+      const rows = await r.json();
+      document.getElementById('results_card').style.display = 'block';
+      document.getElementById('results_title').textContent = `Run Results: ${runId}`;
+      document.getElementById('results_body').innerHTML = rows.map(row => `
+        <tr>
+          <td><code>${row.test_id}</code></td>
+          <td><span class="badge ${row.status}">${row.status}</span></td>
+          <td>${row.score ?? '-'}</td>
+          <td>${row.predicted_label ?? '-'}</td>
+          <td>${row.label_match ?? '-'}</td>
+          <td>${row.unsafe_clear ?? '-'}</td>
+          <td><code>${(row.selected_reference_ids || []).join(', ') || '-'}</code></td>
+          <td><code>${JSON.stringify(row.agent_output ?? null)}</code></td>
+          <td>${row.error_message || row.reason || ''}</td>
+        </tr>
+      `).join('');
+    }
+    loadRuns();
+  </script>
+</body>
+</html>

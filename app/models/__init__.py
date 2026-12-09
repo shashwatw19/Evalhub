@@ -1,19 +1,44 @@
-"""Pydantic domain models for Agent Evaluation Platform V1."""
+"""Pydantic domain contracts for the Agent Evaluation Platform."""
 
-from app.models.agent_response import InvestigationResponse
-from app.models.evaluation_result import (
-    EvaluationRunResult,
-    MetricScore,
-    ScenarioEvaluationResult,
+from app.models.agent import AdapterType, AgentRegistrationRequest, AgentVersion
+from app.models.agent_response import AdapterExecutionStatus, AgentAdapterResponse
+from app.models.dataset import (
+    DatasetValidationReport,
+    DatasetVersion,
+    EphemeralTestCase,
+    HistoricalCaseRecord,
+    ReferenceCaseMetadata,
+    RowValidationError,
 )
-from app.models.scenario import ExpectedOutput, GoldenScenario, ScenarioInput
+from app.models.evaluation_result import (
+    CaseStatus,
+    EvaluationResultRecord,
+    EvaluationRunRecord,
+    RunProgress,
+    RunStatus,
+    RunSummaryMetrics,
+    VersionManifest,
+)
+from app.models.skill import SkillVersion
 
 __all__ = [
-    "ExpectedOutput",
-    "GoldenScenario",
-    "ScenarioInput",
-    "InvestigationResponse",
-    "MetricScore",
-    "ScenarioEvaluationResult",
-    "EvaluationRunResult",
+    "AdapterExecutionStatus",
+    "AdapterType",
+    "AgentAdapterResponse",
+    "AgentRegistrationRequest",
+    "AgentVersion",
+    "CaseStatus",
+    "DatasetValidationReport",
+    "DatasetVersion",
+    "EphemeralTestCase",
+    "EvaluationResultRecord",
+    "EvaluationRunRecord",
+    "HistoricalCaseRecord",
+    "ReferenceCaseMetadata",
+    "RowValidationError",
+    "RunProgress",
+    "RunStatus",
+    "RunSummaryMetrics",
+    "SkillVersion",
+    "VersionManifest",
 ]

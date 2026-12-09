@@ -1,342 +1,259 @@
-# EvalHub Configuration Guide
+# Agent Evaluation Platform — Configuration & Setup Guide
 
-This guide explains how to install, configure, and run **EvalHub** — covering both the **Agent Evaluation Platform V1** (`main.py`, `app/`, `data/`) and the **EvalHub Core CLI & Dashboard** (`evalhub`, `src/evalhub/`).
+This guide covers installing, configuring, and running the consolidated **Agent Evaluation Platform** (`app/`, [main.py](file:///c:/Users/shashwat.wawge/Desktop/Evalhub-eval-test/evalhub/main.py)) powered by **FastAPI**, a **single `asyncio.Queue` background worker**, **DeepEval `GEval`**, **BigQuery**, and **Cloud Storage** (with a local dev/test backend).
 
 ---
 
 ## 1. Prerequisites & Installation
 
-### Requirements
+- **Python:** `>= 3.10`
+- **Core Dependencies:** `fastapi`, `uvicorn`, `python-multipart`, `pydantic`, `pyyaml`, `deepeval`, `httpx`, `google-cloud-bigquery`, `google-cloud-storage`, `google-genai`
 
-- **Python**: `>= 3.10`
-- **OS**: Windows (PowerShell examples below), macOS, or Linux
-- **Optional LLM Credentials**: `OPENAI_API_KEY` or `GOOGLE_API_KEY` (or Vertex AI ADC) only if running LLM-backed DeepEval metrics (`GEval`, `HallucinationMetric`, or Gemini judges). Deterministic metrics and offline heuristics run without external API keys.
-
-### Setup Virtual Environment
-
-From the `evalhub/` project root:
+Install from the repository root:
 
 ```powershell
-# Using standard Python venv
 python -m venv .venv
 .\.venv\Scripts\python.exe -m pip install --upgrade pip
-.\.venv\Scripts\python.exe -m pip install -e .
-
-# Or using uv
-uv venv .venv
-uv pip install --python .venv\Scripts\python.exe -e .
+.\.venv\Scripts\python.exe -m pip install -e ".[dev]"
 ```
 
-Optional Gemini judge dependencies (for `GeminiModel` / Vertex AI):
+Verify the test suite:
 
 ```powershell
-.\.venv\Scripts\python.exe -m pip install -e ".[gemini]"
-```
-
-Verify installation:
-
-```powershell
-.\.venv\Scripts\python.exe main.py --help
-.\.venv\Scripts\evalhub.exe --help
-.\.venv\Scripts\python.exe -m pytest tests/test_v1_platform.py -v
+.\.venv\Scripts\python.exe -m pytest -v
 ```
 
 ---
 
-## 2. Environment Variables
+## 2. Environment Variables & Secrets
 
-Store secrets and environment-specific settings in environment variables—never hardcode API keys or tokens inside YAML, JSON configs, or datasets.
+Never store API keys or agent tokens in YAML configs, JSON files, uploaded skills, or BigQuery rows.
 
-| Variable | Used By | Purpose | Default |
-|---|---|---|---|
-| `OPENAI_API_KEY` | V1 DeepEval (`GEval`, `Hallucination`) | Enables OpenAI-backed DeepEval judge when `judge.provider` is `auto` or `openai` | Unset (offline fallback) |
-| `GOOGLE_API_KEY` | V1 DeepEval & Core CLI | Enables Gemini API judge (`GeminiModel`) | Unset |
-| `GOOGLE_GENAI_USE_VERTEXAI` | V1 DeepEval & Core CLI | Set `"true"` to route Gemini judge calls through Vertex AI | `"false"` |
-| `GOOGLE_CLOUD_PROJECT` | Vertex AI Judge | GCP project ID (required when `GOOGLE_GENAI_USE_VERTEXAI=true`) | Unset |
-| `GOOGLE_CLOUD_LOCATION` | Vertex AI Judge | GCP location, e.g. `global` or `us-central1` | Unset |
-| `EVALHUB_DB` | Core Dashboard (`dashboard.py`) | SQLite database path used by the Streamlit UI | `"evalhub.db"` |
-| `<agent.auth_env>` | V1 & Core HTTP Agents | Bearer token (or custom header secret) sent to the agent endpoint | Unset |
+### 2.1 LLM Judge Credentials (Approved Providers)
+
+Set credentials for the provider configured in `judge.provider` (`app/config/settings.yaml`):
+
+| Provider | Environment Variables | Notes |
+|---|---|---|
+| `gemini` *(default)* | `GOOGLE_API_KEY` | Or set `GOOGLE_GENAI_USE_VERTEXAI=true`, `GOOGLE_CLOUD_PROJECT`, `GOOGLE_CLOUD_LOCATION` |
+| `openai` | `OPENAI_API_KEY` | Uses `judge.model` (default `gpt-4o-mini`) |
+| `groq` | `GROQ_API_KEY` | Uses `judge.model` (default `llama-3.3-70b-versatile`) |
+| `grok` | `XAI_API_KEY` or `GROK_API_KEY` | Uses `judge.model` (default `grok-3`) |
 
 PowerShell example:
 
 ```powershell
-$env:OPENAI_API_KEY = "<your-openai-key>"
-# Or for Gemini:
-$env:GOOGLE_API_KEY = "<your-gemini-key>"
-# Optional Agent API Bearer Token:
-$env:AGENT_API_TOKEN = "<your-agent-token>"
+$env:GOOGLE_API_KEY = "<your-gemini-api-key>"
 ```
+
+### 2.2 Storage & Config Overrides
+
+| Variable | Purpose | Default |
+|---|---|---|
+| `EVALHUB_CONFIG` | Path to YAML/JSON platform config | `app/config/settings.yaml` |
+| `EVALHUB_STORAGE_BACKEND` | `local` (in-memory + temp staging) or `gcp` (BigQuery + GCS) | `local` |
+| `GCP_PROJECT_ID` | GCP project ID (required when `backend=gcp`) | Unset |
+| `BIGQUERY_DATASET` | BigQuery dataset name | `agent_evaluation` |
+| `GCS_BUCKET` | Cloud Storage bucket for skills, references, and ephemeral staging | Unset |
+
+### 2.3 Agent Secret References (`secret_ref`)
+
+Agent registrations accept a `secret_ref` rather than raw tokens:
+- **Local / Dev:** `env://AGENT_API_TOKEN` (reads `os.environ["AGENT_API_TOKEN"]` at invocation time)
+- **GCP Production:** `projects/<project>/secrets/<secret_name>/versions/latest` (resolved via Google Cloud Secret Manager; requires `google-cloud-secret-manager` and IAM Secret Accessor permission)
 
 ---
 
-## 3. Agent Evaluation Platform V1 Configuration
+## 3. Platform Configuration (`app/config/settings.yaml`)
 
-V1 supports both **YAML** (`app/config/settings.yaml`) and **JSON** (`data/evaluation_config.json`) configuration files validated by `PlatformConfig` (`app/config/loader.py`).
-
-### 3.1 Required YAML Format (`app/config/settings.yaml`)
-
-Minimal required format:
+Default configuration in [app/config/settings.yaml](file:///c:/Users/shashwat.wawge/Desktop/Evalhub-eval-test/evalhub/app/config/settings.yaml):
 
 ```yaml
-agent:
-  type: http
-  endpoint: "http://localhost:8000/investigate"
-
-metrics:
-  - root_cause_accuracy
-  - recommendation_quality
-  - findings_accuracy
-  - hallucination
-
-reports:
-  html: true
-  pdf: true
-```
-
-Full YAML format with all supported options and defaults:
-
-```yaml
-agent:
-  type: http
-  endpoint: "http://localhost:8000/investigate"
-  timeout_seconds: 30.0     # > 0 and <= 300
-  retries: 0                # 0 to 3 (retries on 429, 5xx, or network errors)
-  auth_env: null            # Optional env var name holding API token
-  auth_header: "Authorization"
-  auth_prefix: "Bearer "
-
-metrics:
-  - root_cause_accuracy
-  - recommendation_quality
-  - findings_accuracy
-  - tool_accuracy
-  - hallucination
-  # Optional DeepEval GEval metrics:
-  # - geval
-  # - geval_root_cause
-  # - geval_findings
-  # - geval_recommendations
-
-reports:
-  html: true
-  pdf: true
-
-pass_threshold: 70.0        # Overall & default metric pass threshold (0.0 - 100.0)
-
-metric_thresholds:          # Optional per-metric overrides (0.0 - 100.0)
-  tool_accuracy: 80.0
+storage:
+  backend: "local"              # "local" | "gcp"
+  gcp_project_id: null
+  bigquery_dataset: "agent_evaluation"
+  gcs_bucket: null
+  staging_ttl_seconds: 3600
 
 judge:
-  enabled: null             # null = auto-detect API keys; false = force offline heuristics
-  provider: "auto"          # "auto" | "openai" | "gemini"
-  model: null               # e.g. "gpt-4o-mini" or "gemini-2.0-flash"
+  enabled: true
+  provider: "gemini"            # "gemini" | "openai" | "groq" | "grok" | "auto"
+  approved_providers:
+    - "gemini"
+    - "openai"
+    - "groq"
+    - "grok"
+  model: "gemini-2.0-flash"
+  pass_threshold: 0.7           # Normalized 0.0 - 1.0 G-Eval threshold
+  rubric_version: "geval_v1"
+
+reference_selection:
+  max_examples: 3               # Bounded historical examples per test case
+  policy_version: "metadata_case_type_v1"
+
+security:
+  max_upload_bytes: 10485760    # 10 MB upload limit
+  allowed_agent_hosts: []       # Populate with approved hostnames in production
+  allow_private_network: true   # Set false in production to block localhost/private IPs
+  default_timeout_seconds: 30.0
+  max_retries: 1
 ```
 
-### 3.2 Equivalent JSON Format (`data/evaluation_config.json`)
+### Switching to GCP Production Mode (BigQuery + Cloud Storage)
 
-```json
-{
-  "agent": {
-    "type": "http",
-    "endpoint": "http://localhost:8000/investigate",
-    "timeout_seconds": 30,
-    "retries": 0
-  },
-  "metrics": [
-    "root_cause_accuracy",
-    "recommendation_quality",
-    "findings_accuracy",
-    "tool_accuracy",
-    "hallucination"
-  ],
-  "reports": {
-    "html": true,
-    "pdf": true
-  },
-  "pass_threshold": 70.0
-}
+1. Provision a BigQuery dataset (`<project_id>.agent_evaluation`) and GCS bucket (`<bucket>`).
+2. Configure a GCS lifecycle rule on prefix `staging/` (e.g., delete objects older than 1 day) as a TTL backstop.
+3. Grant the service account BigQuery Data Editor / Job User on `agent_evaluation`, Storage Object Admin on the bucket, and Secret Manager Secret Accessor where needed.
+4. Set environment variables:
+
+```powershell
+$env:EVALHUB_STORAGE_BACKEND = "gcp"
+$env:GCP_PROJECT_ID = "your-gcp-project"
+$env:BIGQUERY_DATASET = "agent_evaluation"
+$env:GCS_BUCKET = "your-eval-artifacts-bucket"
 ```
 
-### 3.3 Supported V1 Metrics
-
-| Metric Key | Category | Compares | Mode |
-|---|---|---|---|
-| `root_cause_accuracy` | Custom | `expected_output.root_cause` vs `actual.root_cause` | Deterministic (0–100) |
-| `recommendation_quality` | Custom | `expected_output.recommendations` vs `actual.recommendations` | Deterministic (0–100) |
-| `findings_accuracy` | Custom | `expected_output.findings` vs `actual.findings` | Deterministic (0–100) |
-| `tool_accuracy` | Custom | `expected_output.tools` vs `actual.tool_calls` | Deterministic F1 (0–100) |
-| `hallucination` | DeepEval | Claims vs `evidence_used` / context (`HallucinationMetric`) | LLM if configured, else offline grounding heuristic |
-| `geval` | DeepEval | Overall `root_cause`, `findings`, `recommendations` (`GEval`) | LLM if configured, else offline heuristic |
-| `geval_root_cause` | DeepEval | `root_cause` rubric (`GEval`) | LLM if configured, else offline heuristic |
-| `geval_findings` | DeepEval | `findings` rubric (`GEval`) | LLM if configured, else offline heuristic |
-| `geval_recommendations` | DeepEval | `recommendations` rubric (`GEval`) | LLM if configured, else offline heuristic |
+On startup, `BigQueryMetadataStore.ensure_schema()` creates all 6 tables (`agent_versions`, `skill_versions`, `dataset_versions`, `reference_cases`, `evaluation_runs`, `evaluation_results`) with date partitioning and clustering—and **no** `test_cases` table.
 
 ---
 
-## 4. Golden Dataset Contract (`data/golden_dataset.json`)
+## 4. Starting the Application
 
-The Golden Dataset must be a **non-empty JSON array** of scenario objects validated by `GoldenScenario` (`app/models/scenario.py`):
+### 4.1 Start the Mock Agent Server (Local Testing)
 
-```json
-[
-  {
-    "scenario_id": "SCEN_01_SPEND_BARRIER",
-    "input": {
-      "alert_id": "ALT-123"
-    },
-    "expected_output": {
-      "root_cause": "Spend threshold too high",
-      "recommendations": [
-        "Reduce threshold to ₹500"
-      ],
-      "findings": [
-        "Average spend is below threshold"
-      ],
-      "tools": [
-        "campaign_tool",
-        "transaction_tool"
-      ]
-    }
-  }
-]
-```
-
-### Schema & Identifier Rules
-
-- `scenario_id` *(string, required, unique)*: **Primary evaluation identifier**. Used to index golden records, store results, and report outcomes.
-- `input.alert_id` *(string, required)*: Sent exclusively as the HTTP request body (`{"alert_id": "ALT-123"}`) to the agent. **Never used for evaluation lookups.**
-- `expected_output.root_cause` *(string, required)*: Ground-truth root cause.
-- `expected_output.recommendations` *(array of strings, optional)*: Ground-truth recommendations.
-- `expected_output.findings` *(array of strings, optional)*: Ground-truth findings.
-- `expected_output.tools` *(array of strings, optional)*: Expected tool names.
-- Extra undocumented fields are rejected (`extra="forbid"`).
-
----
-
-## 5. Black-Box HTTP Agent Contract
-
-The client-owned agent endpoint must accept HTTP `POST` JSON requests and return a JSON object:
-
-**Request (`POST <agent.endpoint>`):**
-
-```json
-{
-  "alert_id": "ALT-123"
-}
-```
-
-**Expected Response (`200 OK`, `application/json`):**
-
-```json
-{
-  "summary": "Conversion drop traced to minimum spend barrier.",
-  "findings": [
-    "Average spend is below threshold"
-  ],
-  "root_cause": "Spend threshold too high",
-  "recommendations": [
-    "Reduce threshold to ₹500"
-  ],
-  "tool_calls": [
-    "campaign_tool",
-    "transaction_tool"
-  ],
-  "evidence_used": [
-    "Average spend is ₹320 vs ₹1000 threshold."
-  ]
-}
-```
-
-> `tool_calls` accepts either tool name strings (`["campaign_tool"]`) or objects with a `name` key (`[{"name": "campaign_tool", "status": "success"}]`).
-
----
-
-## 6. Running V1 Evaluations
-
-Start your agent (or the bundled mock agent for local verification):
+For local testing of both the standard contract (`POST /investigate`) and the mock Fraud Copilot contract (`POST /api/copilot/investigate`, including `ERROR`, `BLOCKED`, and `CLARIFICATION_NEEDED`):
 
 ```powershell
 .\.venv\Scripts\python.exe examples\v1_mock_agent_server.py
 ```
 
-Run the V1 evaluation pipeline in another terminal:
+### 4.2 Start the FastAPI Platform + Single `asyncio.Queue` Worker
 
 ```powershell
-.\.venv\Scripts\python.exe main.py --dataset data\golden_dataset.json --config app\config\settings.yaml
+.\.venv\Scripts\python.exe -m uvicorn main:app --host 127.0.0.1 --port 8000
 ```
 
-CLI options for `main.py`:
-
-| Flag | Default | Description |
-|---|---|---|
-| `--dataset` | `data/golden_dataset.json` | Path to Golden Dataset JSON file |
-| `--config` | `app/config/settings.yaml` | Path to YAML or JSON config file |
-| `--run-id` | Auto (`run_001`, `run_002`, ...) | Explicit run identifier |
-| `--runs-dir` | `results/runs` | Output directory for `<run_id>.json` |
-| `--reports-dir` | `results/reports` | Output directory for `<run_id>.html` and `<run_id>.pdf` |
-| `--scenario-id` | All scenarios | Run only the specified `scenario_id` (repeatable) |
-
-Example for a single scenario:
-
-```powershell
-.\.venv\Scripts\python.exe main.py --dataset data\golden_dataset.json --config app\config\settings.yaml --scenario-id SCEN_01_SPEND_BARRIER
-```
-
-Exit codes: `0` when all scenarios pass (`overall_score >= pass_threshold` and no errors); `1` if one or more scenarios fail.
+- **Web UI:** Open `http://127.0.0.1:8000/` in your browser.
+- **API Docs (Swagger):** `http://127.0.0.1:8000/docs`
+- **Health Check:** `GET http://127.0.0.1:8000/health`
 
 ---
 
-## 7. Legacy / Core `evalhub` CLI & Dashboard Configuration
+## 5. Step-by-Step Setup Workflow
 
-For JSONL saved-output evaluation, SQLite run comparison (`evalhub.db`), registered GET result APIs, or the Streamlit dashboard (`src/evalhub/`), use the JSON configuration format (`EvaluationConfig`):
+Follow steps 1–4 in order via the **Web UI** or **REST API**.
 
-### 7.1 Saved-Output Config (`examples/generic/config.json`)
+### Step 1: Register an Agent (`POST /api/v1/agents`)
 
-```json
-{
-  "adapter": "generic",
-  "metrics": [
-    {"name": "exact_match", "threshold": 1.0, "required": true}
-  ]
-}
-```
+Supported `adapter_type` values:
+- `http`: Standard contract (`POST {"input": ...}` → `{"output": ...}`)
+- `fraud_copilot`: Mock Fraud Copilot contract (`POST /api/copilot/investigate`), explicitly handling `ERROR`, `BLOCKED`, and `CLARIFICATION_NEEDED`
+- `submitted`: Offline evaluation of pre-recorded `actual_output` values (no `endpoint` needed)
 
-### 7.2 Live HTTP Agent Config (Core CLI)
-
-```json
-{
-  "agent": {
-    "type": "http",
-    "method": "POST",
-    "url": "https://agent.example.com/invoke",
-    "input_field": "prompt",
-    "response_path": "result.answer",
-    "tool_calls_path": "result.tools",
-    "retrieval_context_path": "result.context",
-    "auth_env": "AGENT_API_TOKEN",
-    "timeout_seconds": 30,
-    "retries": 0
-  },
-  "judge_enabled": false,
-  "metrics": [
-    {"name": "exact_match", "threshold": 1.0, "required": true}
-  ]
-}
-```
-
-### 7.3 Core CLI & Dashboard Commands
+Example registration (`fraud_copilot`):
 
 ```powershell
-# Validate JSONL dataset
-.\.venv\Scripts\evalhub.exe validate --dataset examples\generic\cases.jsonl
-
-# Run evaluation and store in evalhub.db
-.\.venv\Scripts\evalhub.exe run --dataset examples\generic\cases.jsonl --config examples\generic\config.json --label baseline
-
-# List & compare runs
-.\.venv\Scripts\evalhub.exe list-runs
-.\.venv\Scripts\evalhub.exe compare --baseline <run-1> --candidate <run-2>
-
-# Launch local Streamlit dashboard (bind to localhost only)
-.\.venv\Scripts\streamlit.exe run src\evalhub\dashboard.py --server.address 127.0.0.1
+Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:8000/api/v1/agents" `
+  -ContentType "application/json" `
+  -Body '{
+    "agent_id": "fraud-copilot",
+    "name": "Fraud Copilot",
+    "adapter_type": "fraud_copilot",
+    "endpoint": "http://127.0.0.1:8080/api/copilot/investigate",
+    "secret_ref": null,
+    "timeout_seconds": 30.0,
+    "retries": 0
+  }'
 ```
+
+Each `POST /api/v1/agents` with the same `agent_id` appends an immutable `version` (`1, 2, ...`).
+
+### Step 2: Upload an Agent Skill / Playbook (`POST /api/v1/skills`)
+
+Skills are optional **Markdown (`.md`) or YAML (`.yaml` / `.yml`)** reference documents used solely as context for the `GEval` judge (never executed as code; the platform rubric always takes precedence).
+
+Sample file: [data/fraud_skill.yaml](file:///c:/Users/shashwat.wawge/Desktop/Evalhub-eval-test/evalhub/data/fraud_skill.yaml).
+
+```powershell
+curl.exe -X POST "http://127.0.0.1:8000/api/v1/skills" `
+  -F "skill_id=fraud-playbook" `
+  -F "name=Fraud Investigation Playbook" `
+  -F "file=@data/fraud_skill.yaml"
+```
+
+### Step 3: Upload Reviewed Historical Reference Cases (`POST /api/v1/reference-datasets`)
+
+Upload **JSON or CSV** containing prior reviewed decisions. Full investigation contents are stored in Cloud Storage (or local blob root); BigQuery `reference_cases` stores only metadata, cutoff dates, and object/record locators.
+
+Required columns/fields per record:
+- `case_id` (unique string)
+- `case_type` (string used for initial metadata matching)
+- `case_date` (`YYYY-MM-DD`)
+- `reviewed_at` (`YYYY-MM-DD`, must be strictly `< evaluation_cutoff` to be eligible)
+- `evidence` (string or JSON)
+- `reviewed_outcome` (string)
+- `reviewed_reason` (string)
+- `approved` (boolean, default `true`)
+
+Sample file: [data/historical_cases.json](file:///c:/Users/shashwat.wawge/Desktop/Evalhub-eval-test/evalhub/data/historical_cases.json).
+
+```powershell
+curl.exe -X POST "http://127.0.0.1:8000/api/v1/reference-datasets" `
+  -F "dataset_id=fraud-history" `
+  -F "file=@data/historical_cases.json"
+```
+
+### Step 4: Prepare & Run Ephemeral Test Cases (`POST /api/v1/runs`)
+
+Upload **JSON or CSV** test cases. Required fields per record:
+- `test_id` (unique string)
+- `case_type` (string)
+- `evaluation_cutoff` (`YYYY-MM-DD`)
+- `agent_input` (string or JSON object, e.g. `{"alert_id": "SYN-001"}`)
+- `case_evidence` *(optional; missing/blank triggers `needs_review`)*
+- `expected_output` *(optional; if omitted, G-Eval grades consistency against `case_evidence` and rules)*
+- `expected_label` *(optional; used in-memory for `label_match` and `unsafe_CLEAR`, never persisted)*
+- `actual_output` *(required when `mode=submitted`)*
+
+Sample file: [data/synthetic_test_cases.json](file:///c:/Users/shashwat.wawge/Desktop/Evalhub-eval-test/evalhub/data/synthetic_test_cases.json).
+
+Start a **live** run:
+
+```powershell
+curl.exe -X POST "http://127.0.0.1:8000/api/v1/runs" `
+  -F "mode=live" `
+  -F "agent_id=fraud-copilot" `
+  -F "skill_id=fraud-playbook" `
+  -F "reference_dataset_id=fraud-history" `
+  -F "test_dataset_id=synthetic-tests" `
+  -F "file=@data/synthetic_test_cases.json"
+```
+
+Start a **submitted-output** run (evaluates `actual_output` without calling an endpoint):
+
+```powershell
+curl.exe -X POST "http://127.0.0.1:8000/api/v1/runs" `
+  -F "mode=submitted" `
+  -F "skill_id=fraud-playbook" `
+  -F "reference_dataset_id=fraud-history" `
+  -F "test_dataset_id=offline-tests" `
+  -F "file=@your_submitted_tests.csv"
+```
+
+---
+
+## 6. Inspecting Progress, Results, and Cancellation
+
+- **Live progress & run summary:** `GET /api/v1/runs/{run_id}` (serves live worker counters while executing and finalized summary once complete)
+- **Per-case results:** `GET /api/v1/runs/{run_id}/results` (returns `test_id`, `agent_output`, `score`, `reason`, `status`, `selected_reference_ids`, `label_match`, `unsafe_clear`, `duration_ms`, `error_message`, and pinned `versions`)
+- **Cancel queued/running job:** `POST /api/v1/runs/{run_id}/cancel`
+
+---
+
+## 7. Security & Non-Retention Guarantees
+
+1. **No Persistent Test Payloads:** `agent_input`, `case_evidence`, `expected_output`, and `expected_label` are never persisted to BigQuery or permanent Cloud Storage. Exact replay requires re-uploading the test file (verified against `test_dataset_hash`).
+2. **Automatic Staging Cleanup:** Uploaded test files are staged temporarily under `staging/<run_id>/` and deleted in a `finally` block on completion, failure, or cancellation, with `staging_ttl_seconds` cleanup on startup.
+3. **DeepEval Isolation:** During `GEval.measure()`, `DEEPEVAL_TELEMETRY_OPT_OUT=1`, `CONFIDENT_API_KEY=None`, and `DEEPEVAL_FILE_SYSTEM="READ_ONLY"` are enforced under `_DEEPEVAL_EVALUATION_LOCK`.
+4. **Leakage & Prompt-Injection Guards:** Only `approved=true` historical cases with `reviewed_at < evaluation_cutoff` and `case_id != test_id` are selected, and uploaded skills, historical examples, and agent outputs are wrapped in explicit untrusted-data boundary markers.

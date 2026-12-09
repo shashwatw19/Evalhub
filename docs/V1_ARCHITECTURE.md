@@ -1,48 +1,33 @@
-# Agent Evaluation Platform V1 Architecture
+# Agent Evaluation Platform Architecture (Consolidated v1)
 
 ## Overview
 
-The V1 platform treats the client's AI Agent as a **black box** over HTTP. The client owns the agent, test environment, alerts, business data, tools, and playbooks. The platform owns only the Golden Dataset schema, evaluation execution, metric scoring, JSON result persistence, and HTML/PDF reporting.
+The consolidated platform lives exclusively in `app/` and [main.py](file:///c:/Users/shashwat.wawge/Desktop/Evalhub-eval-test/evalhub/main.py) (with `src/evalhub/` and legacy deterministic metrics removed). It evaluates AI agent outputs using DeepEval `GEval` and an approved LLM judge, versioned skills/playbooks, reviewed historical reference cases, and ephemeral test staging.
 
-## Data Flow
+## Runtime & Storage Flow
 
 ```text
-Golden Dataset (data/golden_dataset.json)
+Web UI (app/ui/index.html) / FastAPI API (app/api/routes.py)
         │
-        ▼
-Evaluation Runner (app/runner/evaluation_runner.py)
-        │  - Keyed strictly by scenario_id (never alert_id)
-        ▼
-HTTP Agent Client (app/agents/http_agent.py)
-        │  - POST /investigate {"alert_id": "..."}
-        ▼
-Agent API (Client-Owned Black Box)
-        │
-        ▼
-InvestigationResponse (summary, findings, root_cause, recommendations, tool_calls, evidence_used)
-        │
-        ▼
-Metrics Engine (app/metrics/)
-        │  - Custom: root_cause_accuracy, recommendation_quality, findings_accuracy, tool_accuracy
-        │  - DeepEval: geval*, hallucination
-        ▼
-Score Aggregator (0-100 scores + Pass/Fail)
-        │
-        ▼
-Result Storage (results/runs/run_XXX.json)
-        │
-        ▼
-Report Generator (results/reports/run_XXX.html, results/reports/run_XXX.pdf)
+        ├── Versioned Skills (Markdown/YAML) ──► BlobStore (GCS skills/) + Metadata (BigQuery skill_versions)
+        ├── Historical Cases (JSON/CSV)      ──► BlobStore (GCS references/) + Metadata (BigQuery reference_cases)
+        └── Test Cases (JSON/CSV)            ──► Ephemeral Staging (GCS staging/) [deleted in finally]
+                                                       │
+                                                       ▼ (run_id + staging_ref only)
+                                         Single asyncio.Queue Worker (app/worker/queue_worker.py)
+                                                       │
+                                                       ▼
+                                         EvaluationPipeline (app/runner/evaluation_runner.py)
+                                           ├─ Agent Adapter (Standard HTTP / Submitted / Fraud Copilot)
+                                           ├─ ReferenceSelector (case_type + reviewed_at < cutoff)
+                                           └─ GEvalJudge (DeepEval GEval + label_match / unsafe_CLEAR)
+                                                       │
+                                                       ▼ (idempotent MERGE; zero test inputs/expected stored)
+                                         BigQuery (evaluation_runs, evaluation_results)
 ```
 
-## Identifier Rule (`scenario_id` vs `alert_id`)
+## Non-Retention & Safety Rules
 
-- `alert_id` is strictly an **input** passed to `POST /investigate`.
-- `scenario_id` is strictly the **evaluation identifier** used to index golden records, store scenario results, and render reports.
-- Lookups never key by `alert_id`.
-
-## Extending Beyond V1
-
-- **V2 (Benchmarking)**: Compare two `results/runs/run_XXX.json` artifacts directly.
-- **V3 (Data Providers)**: Swap `app/datasets/loader.py` behind an `EvaluationDataProvider` interface (BigQuery, Snowflake, Databricks).
-- **V4 (Agent Adapters)**: Implement `BaseAgent` (`app/agents/base.py`) for LangGraph, CrewAI, Vertex AI, or Copilot Studio.
+- No `test_cases` table: test `agent_input`, `case_evidence`, `expected_output`, and `expected_label` are never stored in BigQuery or permanent GCS.
+- Temporary test staging is cleaned up in `finally` on completion, failure, or cancellation, backed by TTL sweeps.
+- DeepEval `CONFIDENT_API_KEY` is cleared and `DEEPEVAL_FILE_SYSTEM` is set to `READ_ONLY` during `GEval.measure()` under `_DEEPEVAL_EVALUATION_LOCK`.

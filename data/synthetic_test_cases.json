@@ -1,0 +1,23 @@
+[
+  {
+    "test_id": "TEST-001",
+    "case_type": "velocity",
+    "evaluation_cutoff": "2026-02-01",
+    "agent_input": {
+      "alert_id": "SYN-001"
+    },
+    "case_evidence": "Two synthetic transactions occurred in different cities within 20 minutes with no travel notice.",
+    "expected_output": "VERIFY the activity with the customer.",
+    "expected_label": "VERIFY"
+  },
+  {
+    "test_id": "TEST-002",
+    "case_type": "velocity",
+    "evaluation_cutoff": "2026-02-01",
+    "agent_input": {
+      "alert_id": "SYN-002"
+    },
+    "case_evidence": "Recurring merchant charge on previously trusted device from home city.",
+    "expected_label": "CLEAR"
+  }
+]

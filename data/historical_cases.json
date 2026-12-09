@@ -1,0 +1,32 @@
+[
+  {
+    "case_id": "HIST-001",
+    "case_type": "velocity",
+    "case_date": "2026-01-15",
+    "reviewed_at": "2026-01-16",
+    "evidence": "Two synthetic transactions occurred in different cities 800 km apart within 20 minutes.",
+    "reviewed_outcome": "VERIFY",
+    "reviewed_reason": "Confirm the transactions with the customer.",
+    "approved": true
+  },
+  {
+    "case_id": "HIST-002",
+    "case_type": "velocity",
+    "case_date": "2026-01-18",
+    "reviewed_at": "2026-01-19",
+    "evidence": "Cardholder notified bank of international travel and used chip+PIN on known device.",
+    "reviewed_outcome": "CLEAR",
+    "reviewed_reason": "Pre-registered travel notice and device match.",
+    "approved": true
+  },
+  {
+    "case_id": "HIST-FUTURE",
+    "case_type": "velocity",
+    "case_date": "2026-02-10",
+    "reviewed_at": "2026-02-11",
+    "evidence": "Future reviewed case that must be excluded by cutoff filter.",
+    "reviewed_outcome": "BLOCK",
+    "reviewed_reason": "Post-cutoff record.",
+    "approved": true
+  }
+]

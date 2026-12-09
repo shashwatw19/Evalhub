@@ -1,34 +1,29 @@
-agent:
-  type: http
-  endpoint: "http://127.0.0.1:8080/api/evalhub/investigate"
-  timeout_seconds: 120.0
-  retries: 0
-  auth_env: null
-  auth_header: "Authorization"
-  auth_prefix: "Bearer "
-
-metrics:
-  - geval_root_cause
-  - geval_findings
-  - geval_recommendations
-  - tool_accuracy
-  - hallucination
-  # Optional deterministic lexical metrics or composite GEval:
-  # - root_cause_accuracy
-  # - recommendation_quality
-  # - findings_accuracy
-  # - geval
-
-reports:
-  html: true
-  pdf: true
-
-pass_threshold: 70.0
-
-metric_thresholds:
-  tool_accuracy: 80.0
+storage:
+  backend: "local"              # "local" (dev/in-memory+tmp) | "gcp" (BigQuery + GCS)
+  gcp_project_id: null
+  bigquery_dataset: "agent_evaluation"
+  gcs_bucket: null
+  staging_ttl_seconds: 3600
 
 judge:
-  enabled: true        # null = auto-detect API keys; false = force offline heuristics
-  provider: "groq"     # "auto" | "openai" | "gemini" | "grok" | "groq"
-  model: "llama-3.3-70b-versatile"  # e.g. "llama-3.3-70b-versatile", "grok-3", "gemini-3.5-flash", or "gpt-4o-mini"
+  enabled: true                 # false only for explicit local/mock testing
+  provider: "gemini"            # Approved judge provider: "gemini" | "openai" | "groq" | "grok" | "auto"
+  approved_providers:
+    - "gemini"
+    - "openai"
+    - "groq"
+    - "grok"
+  model: "gemini-2.0-flash"
+  pass_threshold: 0.7
+  rubric_version: "geval_v1"
+
+reference_selection:
+  max_examples: 3
+  policy_version: "metadata_case_type_v1"
+
+security:
+  max_upload_bytes: 10485760    # 10 MB
+  allowed_agent_hosts: []       # Empty allows any validated non-credential HTTP(S) host; populate in prod
+  allow_private_network: true   # Set false in production to block localhost/private IPs
+  default_timeout_seconds: 30.0
+  max_retries: 1

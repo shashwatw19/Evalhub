@@ -1,6 +1,18 @@
-"""Black-box agent adapters for Agent Evaluation Platform V1."""
+"""Agent adapters for Standard HTTP, Submitted-Output, and Fraud Copilot contracts."""
 
-from app.agents.base import BaseAgent
-from app.agents.http_agent import HTTPAgent
+from app.agents.base import BaseAgentAdapter, extract_decision_label
+from app.agents.http_agent import (
+    FraudCopilotAdapter,
+    StandardHTTPAdapter,
+    SubmittedOutputAdapter,
+    create_adapter,
+)
 
-__all__ = ["BaseAgent", "HTTPAgent"]
+__all__ = [
+    "BaseAgentAdapter",
+    "FraudCopilotAdapter",
+    "StandardHTTPAdapter",
+    "SubmittedOutputAdapter",
+    "create_adapter",
+    "extract_decision_label",
+]
